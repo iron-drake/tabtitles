@@ -1,0 +1,417 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cleanText, endsSentence, isLooping, withoutLastWord } from '../src/speech/clean-text.ts';
+import { DecodeQueue, type DecodeJob } from '../src/speech/decode-queue.ts';
+import { LANGUAGES, type Pair } from '../shared/languages.ts';
+import { canTellApart, languageOf } from '../src/languages.ts';
+import { planOf, plansFor, thisDevice } from '../src/speech/plans.ts';
+import { FRAME, SAMPLE_RATE, Segmenter, type SegmentEvent } from '../src/speech/segmenter.ts';
+
+// ---- Segmenter ----
+
+const perSecond = SAMPLE_RATE / FRAME;
+
+type Span = [seconds: number, probability: number];
+
+/** Feeds spans of [seconds, probability]; each frame is filled with its own index for tracing. */
+function listen(spans: Span[], inMidSentence: (pause: number) => boolean): SegmentEvent[] {
+  const segmenter = new Segmenter();
+  const events: SegmentEvent[] = [];
+  let index = 0;
+  let pauses = 0;
+  for (const [seconds, probability] of spans) {
+    for (let i = 0; i < Math.round(seconds * perSecond); i++) {
+      for (const event of segmenter.push(new Float32Array(FRAME).fill(index++), probability)) {
+        events.push(event);
+        if (event.type !== 'snapshot' || !event.paused || !inMidSentence(++pauses)) continue;
+        segmenter.goesOn({ utterance: event.utterance, samples: event.audio.length });
+      }
+    }
+  }
+  return events;
+}
+/** For someone who only pauses after complete sentences. */
+const segment = (...spans: Span[]) => listen(spans, () => false);
+const seconds = (audio: Float32Array) => audio.length / SAMPLE_RATE;
+const ends = (events: SegmentEvent[]) => events.filter((e) => e.type === 'end');
+/** Compare these instead of the events: a failed comparison of audio takes gigabytes to print. */
+const types = (events: SegmentEvent[]) => events.map((e) => e.type);
+
+test('one sentence becomes one utterance with a little audio before and after it', () => {
+  const events = segment([2, 0.02], [3, 0.95], [2, 0.02]);
+  assert.equal(events[0]?.type, 'start');
+  const [end, ...more] = ends(events);
+  assert.equal(more.length, 0);
+  assert.ok(end && seconds(end.audio) > 3.4 && seconds(end.audio) < 3.7, `got ${end && seconds(end.audio)} s`);
+  // Starts about 0.3 s before the speech did, and nothing is missing or repeated in between.
+  assert.ok(Math.abs(end.audio[0]! - (2 * perSecond - 10)) <= 1);
+  for (let i = FRAME; i < end.audio.length; i += FRAME) assert.equal(end.audio[i]! - end.audio[i - FRAME]!, 1);
+});
+
+test('silence and clicks never produce audio to transcribe, but a quick "yes" does', () => {
+  const clicks = segment([5, 0.1], [0.03, 0.9], [1, 0.05], [0.06, 0.8], [1, 0.05]);
+  assert.deepEqual(types(clicks), ['start', 'discard', 'start', 'discard']);
+  assert.equal(ends(segment([2, 0.05], [0.13, 0.9], [2, 0.05])).length, 1);
+});
+
+test('interim snapshots start after one second and then come twice a second', () => {
+  const snapshots = segment([1, 0.02], [4, 0.95]).filter((e) => e.type === 'snapshot');
+  const lengths = snapshots.map((e) => seconds(e.audio));
+  assert.ok(Math.abs(lengths[0]! - 1) < 0.05 && lengths.length === 7, `got ${lengths}`);
+  for (let i = 1; i < lengths.length; i++) assert.ok(Math.abs(lengths[i]! - lengths[i - 1]! - 0.5) < 0.05);
+});
+
+test('the snapshot taken at a pause is exactly the audio of the final utterance', () => {
+  const events = segment([2, 0.9], [2, 0.05]);
+  const paused = events.find((e) => e.type === 'snapshot' && e.paused);
+  const [end] = ends(events);
+  assert.ok(paused?.type === 'snapshot' && end);
+  assert.equal(paused.audio.length, end.audio.length);
+  assert.ok(paused.audio.every((sample, i) => sample === end.audio[i]));
+  assert.ok(events.indexOf(paused) < events.indexOf(end));
+});
+
+test('a short hesitation does not end the utterance', () => {
+  assert.equal(ends(segment([2, 0.9], [0.6, 0.05], [2, 0.9], [1, 0.05])).length, 1);
+});
+
+test('someone who pauses in the middle of a sentence gets more time to go on', () => {
+  const spans: Span[] = [[2, 0.9], [1.9, 0.05], [2, 0.9], [1, 0.05]];
+  assert.equal(ends(listen(spans, () => false)).length, 2);
+  const [whole, ...more] = ends(listen(spans, (pause) => pause === 1));
+  assert.ok(whole && more.length === 0);
+  assert.ok(Math.abs(seconds(whole.audio) - 6.1) < 0.1, `got ${seconds(whole.audio)} s`);
+  assert.equal(ends(listen([[2, 0.9], [2.1, 0.05]], () => true)).length, 1, 'but not forever');
+});
+
+test('on a slow device, an answer that comes too late changes nothing', () => {
+  const segmenter = new Segmenter();
+  const feed = (length: number, probability: number) =>
+    Array.from({ length: Math.round(length * perSecond) }, () => segmenter.push(new Float32Array(FRAME), probability)).flat();
+  const talkAndPause = () => {
+    const snapshot = [...feed(2, 0.9), ...feed(0.4, 0.05)].find((e) => e.type === 'snapshot' && e.paused);
+    assert.ok(snapshot?.type === 'snapshot');
+    return { utterance: snapshot.utterance, samples: snapshot.audio.length };
+  };
+  feed(1, 0.05);
+  const first = talkAndPause();
+  const second = talkAndPause(); // they went on before the first answer came
+  segmenter.goesOn(first);
+  assert.deepEqual(types(feed(0.5, 0.05)), ['end']);
+
+  segmenter.goesOn(second); // the utterance is already over
+  feed(1, 0.05);
+  const third = talkAndPause();
+  assert.deepEqual([third.utterance, third.samples], [first.utterance + 1, first.samples]);
+  segmenter.goesOn(first); // looks the same, but belongs to an earlier utterance
+  assert.deepEqual(types(feed(0.5, 0.05)), ['end']);
+});
+
+test('unsure frames neither start speech nor end it', () => {
+  assert.deepEqual(types(segment([3, 0.45])), []);
+  assert.equal(ends(segment([1, 0.9], [2, 0.45], [1, 0.9], [1, 0])).length, 1);
+});
+
+test('someone who never pauses is cut at their softest moment, without losing audio', () => {
+  const events = segment([14, 0.9], [0.1, 0.55], [16, 0.9], [1, 0]);
+  const parts = ends(events);
+  assert.equal(parts.length, 2);
+  assert.ok(Math.abs(seconds(parts[0]!.audio) - 14) < 0.1, 'cut at the dip');
+  assert.ok(parts.every((p) => seconds(p.audio) <= 20));
+  assert.equal(parts[1]!.audio[0]! - parts[0]!.audio.at(-1)!, 1);
+  assert.notEqual(parts[0]!.utterance, parts[1]!.utterance);
+});
+
+test('after a long stretch, a shorter pause is enough', () => {
+  assert.equal(ends(segment([10, 0.9], [0.4, 0.05], [3, 0.9], [1, 0.05])).length, 2);
+  assert.equal(ends(segment([7.5, 0.9], [0.7, 0.05], [3, 0.9], [1, 0.05])).length, 1, 'the pause itself does not count');
+});
+
+test('turning the microphone off mid-word still ends the utterance', () => {
+  const segmenter = new Segmenter();
+  for (let i = 0; i < 40; i++) segmenter.push(new Float32Array(FRAME), 0.9);
+  assert.deepEqual(types(segmenter.flush()), ['end']);
+  assert.deepEqual(types(segmenter.flush()), []);
+});
+
+// ---- DecodeQueue ----
+
+/** A pretend speech model that finishes when told to, and a clock that only moves by hand. */
+function fakeModel() {
+  const started: number[] = [];
+  const emitted: string[] = [];
+  let clock = 0;
+  let finish: (failed: boolean) => void = () => {};
+  const queue = new DecodeQueue(
+    ({ audio }: DecodeJob) => {
+      started.push(audio.length);
+      return new Promise((resolve) => (finish = (failed) => resolve(failed ? null : `text${audio.length}`)));
+    },
+    ({ utterance, final }, text) => emitted.push(`${utterance}:${text}${final ? '!' : ''}`),
+    (a, b) => a.audio.length + b.audio.length <= 100,
+    () => clock,
+  );
+  const add = (utterance: number, samples: number, kind: 'interim' | 'paused' | 'final') => {
+    const audio = new Float32Array(samples);
+    queue.add({ utterance: String(utterance), audio, final: kind === 'final', paused: kind === 'paused' });
+  };
+  const done = async (ms = 0, failed = false) => {
+    clock += ms;
+    finish(failed);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const fail = () => done(0, true);
+  return { queue, add, done, fail, started, emitted };
+}
+
+test('only the newest interim is decoded, and finals go first', async () => {
+  const { add, done, started, emitted } = fakeModel();
+  add(1, 10, 'interim');
+  add(1, 20, 'interim');
+  add(1, 30, 'interim');
+  add(1, 40, 'final');
+  add(2, 11, 'interim');
+  add(2, 21, 'interim');
+  await done();
+  await done();
+  await done();
+  assert.deepEqual(started, [10, 40, 21]);
+  assert.deepEqual(emitted, ['1:text10', '1:text40!', '2:text21']);
+});
+
+test('text decoded during the pause is reused as final, whether finished or still running', async () => {
+  const finished = fakeModel();
+  finished.add(1, 30, 'paused');
+  await finished.done();
+  finished.add(1, 30, 'final');
+  assert.deepEqual(finished.started, [30]);
+  assert.deepEqual(finished.emitted, ['1:text30', '1:text30!']);
+
+  const running = fakeModel();
+  running.add(1, 30, 'paused');
+  running.add(1, 30, 'final');
+  await running.done();
+  assert.deepEqual(running.started, [30]);
+  assert.deepEqual(running.emitted, ['1:text30!']);
+});
+
+test('a slow model rests between interims, but never makes a pause or a final wait', async () => {
+  const { add, done, started } = fakeModel();
+  add(1, 10, 'interim');
+  await done(2000);
+  add(1, 20, 'interim');
+  assert.deepEqual(started, [10], 'resting');
+  add(1, 25, 'paused');
+  assert.deepEqual(started, [10, 25]);
+  await done(2000);
+  add(2, 5, 'interim');
+  add(3, 50, 'final');
+  assert.deepEqual(started, [10, 25, 50]);
+});
+
+test('finals that pile up are transcribed together, up to a limit', async () => {
+  const { queue, add, done, started, emitted } = fakeModel(); // may join up to 100 samples
+  add(1, 10, 'final');
+  add(2, 40, 'final');
+  add(3, 50, 'final');
+  add(4, 60, 'final');
+  assert.equal(queue.backlog, 4);
+  await done();
+  await done();
+  await done();
+  assert.deepEqual(started, [10, 90, 60]);
+  assert.deepEqual(emitted, ['1:text10!', '2:text90!', '3:!', '4:text60!']);
+});
+
+test('an utterance that was joined to another keeps its live text until the joined text is there', async () => {
+  const { add, done, emitted } = fakeModel();
+  add(1, 10, 'interim');
+  add(1, 20, 'final');
+  add(2, 30, 'final');
+  await done();
+  assert.deepEqual(emitted, ['1:text10']);
+  await done();
+  assert.deepEqual(emitted, ['1:text10', '1:text50!', '2:!']);
+});
+
+test('a very slow model only does pauses and finals', async () => {
+  const { add, done, started } = fakeModel();
+  add(1, 10, 'final');
+  await done(3000);
+  await done(60_000); // long after it has rested
+  add(2, 20, 'interim');
+  assert.deepEqual(started, [10]);
+  add(2, 30, 'paused');
+  assert.deepEqual(started, [10, 30]);
+});
+
+test('after a long sentence that took long, a new one is shown live again', async () => {
+  const { add, done, started } = fakeModel();
+  add(1, 100, 'final');
+  await done(3000);
+  await done(60_000); // long after it has rested
+  add(2, 10, 'interim');
+  assert.deepEqual(started, [100, 10]);
+  await done(300);
+  await done(60_000);
+  add(2, 90, 'interim');
+  assert.deepEqual(started, [100, 10], 'until it gets too long as well');
+});
+
+test('when the final decode fails, the last interim text stands', async () => {
+  const { add, done, fail, emitted } = fakeModel();
+  add(1, 10, 'interim');
+  await done();
+  add(1, 20, 'final');
+  await fail();
+  add(2, 30, 'final');
+  await fail();
+  assert.deepEqual(emitted, ['1:text10', '1:text10!', '2:!']);
+});
+
+test('the backlog counts finished utterances that have no text yet', async () => {
+  const { queue, add, done } = fakeModel();
+  add(1, 10, 'final');
+  add(2, 20, 'final');
+  add(3, 30, 'interim');
+  assert.equal(queue.backlog, 2);
+  await done();
+  assert.equal(queue.backlog, 1);
+});
+
+// ---- Choice of model ----
+
+test('the best model for the device comes first, and the last one runs on any device', () => {
+  const laptop = { gpu: true, phone: false, crashed: [], tooSlow: {} };
+  const phone = { ...laptop, phone: true };
+  const old = { ...laptop, gpu: false };
+  const ids = (...args: Parameters<typeof plansFor>) => plansFor(...args).map((plan) => plan.id);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', old), ['nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', phone), ['tiny']);
+  assert.deepEqual(ids(['en', 'ru'], 'auto', laptop), ['tiny'], 'Cohere does not know Russian');
+  assert.deepEqual(ids(['en', 'de'], 'auto', laptop), ['tiny'], 'nor does it say which one it heard');
+  // Picked by hand
+  assert.deepEqual(ids(['en', 'ja'], 'tiny', laptop), ['tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'nanoCpu', laptop), ['nanoCpu', 'nanoGpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'nanoGpu', phone), ['nanoGpu', 'tiny'], 'if it does not fit');
+  assert.deepEqual(ids(['en', 'ja'], 'nanoGpu', old), ['nanoCpu', 'tiny'], 'before the GPU went away');
+  assert.deepEqual(ids(['en', 'ru'], 'nanoCpu', old), ['tiny'], 'in a room with other languages');
+  // After a crash
+  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, crashed: ['nanoGpu'] }), ['tiny'], 'nothing as large again');
+  assert.deepEqual(ids(['en', 'ja'], 'nanoGpu', { ...phone, crashed: ['nanoGpu'] }), ['tiny']);
+  // On the next visit
+  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...old, tooSlow: { nanoCpu: 3100 } }), ['tiny'], 'not again');
+  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, tooSlow: { nanoGpu: 3100 } }), ['nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'nanoCpu', { ...old, tooSlow: { nanoCpu: 3100 } }), ['nanoCpu', 'tiny'], 'on request');
+});
+
+test('TinyASR loads what the languages of the room need, and nothing else', () => {
+  const files = (...pair: Pair) => planOf('tiny', pair).packs!.map(({ name }) => name);
+  assert.deepEqual(files('ja', 'en'), ['en-ru-uk', 'ja']);
+  assert.deepEqual(files('en', 'es'), ['en-ru-uk', 'en-es-it-pt'], 'although the second one knows some English');
+  assert.deepEqual(files('ru', 'en'), ['en-ru-uk']);
+  assert.equal(planOf('tiny', ['en', 'ja']).megabytes, 76);
+  assert.equal(planOf('tiny', ['en', 'ja']), planOf('tiny', ['ja', 'en']), 'the same model, so it is not loaded again');
+  assert.equal(planOf('tiny', ['en', 'ru']), planOf('tiny', ['uk', 'en']));
+  for (const [i, language] of LANGUAGES.entries()) {
+    const pair: Pair = [language, LANGUAGES[(i + 1) % LANGUAGES.length]!];
+    const known = planOf('tiny', pair).packs!.flatMap(({ languages }) => languages);
+    assert.ok(pair.every((each) => known.includes(each)), pair.join());
+  }
+});
+
+test('the GPU is used if the browser really offers one, and if not, the page can say why', async () => {
+  const noGpu = async (requestAdapter?: () => Promise<unknown>, { secure = true, promiseIntegration = true } = {}) => {
+    const fakes = {
+      navigator: { userAgent: '', gpu: requestAdapter && { requestAdapter } },
+      WebAssembly: promiseIntegration ? { Suspending: class {} } : {},
+      isSecureContext: secure,
+      sessionStorage: { getItem: () => null },
+    };
+    const originals = Object.keys(fakes).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    for (const [name, value] of Object.entries(fakes)) Object.defineProperty(globalThis, name, { value, configurable: true });
+    const device = await thisDevice().finally(() => {
+      for (const [name, original] of originals) {
+        if (original) Object.defineProperty(globalThis, name, original);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    });
+    assert.equal(device.gpu, !device.noGpu);
+    return device.noGpu ?? '';
+  };
+  const real = async () => ({ info: { isFallbackAdapter: false } });
+  const imitation = async () => ({ info: { isFallbackAdapter: true } });
+  assert.equal(await noGpu(real), '');
+  assert.match(await noGpu(real, { secure: false }), /https/);
+  assert.match(await noGpu(undefined), /This browser cannot/);
+  assert.match(await noGpu(real, { promiseIntegration: false }), /This browser cannot/);
+  assert.match(await noGpu(async () => null), /found no GPU/);
+  assert.match(await noGpu(imitation), /found no GPU/);
+  assert.match(await noGpu(() => Promise.reject(new Error('driver'))), /found no GPU/);
+});
+
+test('a text shows which of two languages it is in, if they are written differently', () => {
+  assert.ok(canTellApart(['en', 'ja']));
+  assert.ok(canTellApart(['ko', 'zh']));
+  assert.ok(!canTellApart(['en', 'de']), 'same letters');
+  assert.ok(!canTellApart(['ja', 'zh']), 'some letters are the same');
+  for (const languages of [['en', 'ja'], ['ja', 'en']] as const) {
+    assert.equal(languageOf("Let's meet at 3.", languages), 'en');
+    assert.equal(languageOf('はい。', languages), 'ja');
+    assert.equal(languageOf('Zoomで共有します。', languages), 'ja');
+  }
+  assert.equal(languageOf('네, 알겠습니다.', ['ja', 'ko']), 'ko');
+});
+
+// ---- Text ----
+
+test('sound effects and endless repetition are removed from transcripts', () => {
+  for (const noise of ['', ' ', '[BLANK_AUDIO]', ' [Music]', '♪♪', '(upbeat music)', '（拍手）', '*sighs*', '...', '[Applause] ♪']) {
+    assert.equal(cleanText(noise), '', JSON.stringify(noise));
+  }
+  assert.equal(cleanText(' Thanks [laughs] everyone.'), 'Thanks everyone.');
+  assert.equal(cleanText('I see. '.repeat(30)), 'I see. I see. I see.');
+  assert.equal(cleanText('ははははははははは'), 'ははは');
+});
+
+test('a complete sentence is told from one that goes on', () => {
+  for (const text of ['Thank you.', 'Really?', 'He said "no."', 'Er sagte: „Nein.“', 'نعم؟', '', '今日は天気がいい']) {
+    assert.ok(endsSentence(text, /[ぁ-ん]/.test(text) ? 'ja' : 'en'), text);
+  }
+  for (const text of ['So in college,', 'If you visit the Arctic', "South Korea's Jong...", 'And then…']) {
+    assert.ok(!endsSentence(text, 'en'), text);
+  }
+});
+
+test('the last word can be left out, also where words are not separated by spaces', () => {
+  assert.equal(withoutLastWord("What's your country, don't?", 'en'), "What's your country,");
+  assert.equal(withoutLastWord('Yes.', 'en'), '');
+  assert.equal(withoutLastWord('', 'en'), '');
+  assert.equal(withoutLastWord('今日は天気がいい', 'ja'), '今日は天気が');
+});
+
+test('repetition is noticed while it happens, but counting and emphasis are not mistaken for it', () => {
+  const prompt = [1n, 2n, 3n, 4n];
+  const tokens = (...text: number[]) => [...prompt, ...text.map(BigInt)];
+  const repeat = (unit: number[], times: number) => tokens(...Array.from({ length: times }, () => unit).flat());
+  assert.ok(isLooping(repeat([7], 12)));
+  assert.ok(isLooping(repeat([7, 8, 9], 4)));
+  assert.ok(isLooping(repeat([5, 6, 7, 8, 9, 10], 4)));
+  assert.ok(!isLooping(repeat([7], 6)), 'no no no no no no');
+  assert.ok(!isLooping(repeat([7, 8, 9], 3)), 'one two three, one two three, one two three');
+  assert.ok(!isLooping(tokens(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)));
+});
+
+test('everything people may really say is left alone', () => {
+  for (const speech of [
+    'Thank you.',
+    'No, no, no, no!',
+    'It costs $1000000 (one million).',
+    'Call 555-5555.',
+    'はい、はい、そうです。',
+    'f(x) equals 2',
+  ]) {
+    assert.equal(cleanText(speech), speech);
+  }
+});

@@ -1,0 +1,93 @@
+Changes that Tabtitles made to TinyASR (commit 39021c5) in December 2026: a recognizer for one utterance at a time,
+without a voice detector, and the setting "eager".
+
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -57,6 +57,7 @@
+ mod onnx;
+ mod par;
+ mod pool;
++mod recognizer;
+ mod session;
+ mod text;
+ mod tinypar;
+@@ -69,6 +70,7 @@
+ 
+ pub use context::DEFAULT_CONTEXT_SCORE;
+ pub use file::Transcription;
++pub use recognizer::Recognizer;
+ pub use session::Session;
+ pub use vad::{Vad, VadState};
+ 
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1350,6 +1350,8 @@
+     /// "vad_off" text settings; default 0.5 / 0.35).
+     pub vad_on: f32,
+     pub vad_off: f32,
++    /// How much less likely it becomes at every step of the beam search that there is nothing, as a log-probability.
++    pub eager: f32,
+ }
+ 
+ /// A language of the model: its code and how its text is written, all from the model file (TZF3: "lang.K" = code,
+@@ -1788,6 +1790,7 @@
+             langs,
+             vad_on,
+             vad_off,
++            eager: 0.0,
+         })
+     }
+ 
+@@ -2166,6 +2169,9 @@
+                 let lse = crate::kernels::log_sum_exp(logit, m);
+                 for (k, &v) in logit.iter().enumerate() {
+                     let mut score = hy.logp + v - lse;
++                    if ids[k] == 0 {
++                        score -= self.eager;
++                    }
+                     if let Some(cg) = ctx {
+                         let id = ids[k];
+                         if id != 0 {
+@@ -2290,6 +2296,7 @@
+                         } else {
+                             val
+                         };
++                        let biased = if ids[idx] == 0 { biased - self.eager } else { biased };
+                         if top.len() < kk || biased > top.last().unwrap().0 {
+                             let pos = top.iter().position(|&(v, _)| biased > v).unwrap_or(top.len());
+                             top.insert(pos, (biased, idx));
+--- a/src/recognizer.rs
++++ b/src/recognizer.rs
+@@ -0,0 +1,32 @@
++//! Added by Tabtitles in December 2026: speech in, text out, for a host that has its own voice detector.
++
++use alloc::string::String;
++use alloc::vec::Vec;
++
++use crate::DEFAULT_BEAM;
++use crate::model::Model;
++use crate::text::{balance_quotes, cap, show_quotes, words};
++
++pub struct Recognizer(Model);
++
++impl Recognizer {
++    /// `file`: the contents of a .tzf file.
++    pub fn load(file: &[u8]) -> Result<Recognizer, &'static str> {
++        Model::from_bytes(file).map(Recognizer)
++    }
++
++    /// The text of one utterance (16 kHz), and how sure the model is of its tokens on average, as a log-probability.
++    /// `eager`: how much less likely it becomes at every step that there is nothing. Without it, the model often leaves
++    /// out a quick "yeah" between longer sentences.
++    pub fn transcribe(&mut self, audio: &[f32], lang: &str, eager: f32) -> Result<(String, f32), String> {
++        let model = &mut self.0;
++        let codes: Vec<&str> = model.langs.iter().map(|l| l.code.as_str()).collect();
++        let lang = crate::one_lang(&codes, lang)?;
++        model.eager = eager;
++        let tokens = model.full(audio, lang, DEFAULT_BEAM, false, None);
++        crate::pool::clear();
++        let sureness = tokens.iter().map(|t| t.logp).sum::<f32>() / tokens.len().max(1) as f32;
++        let texts: Vec<String> = balance_quotes(words(&model.pieces, &tokens, 0.0)).into_iter().map(|w| show_quotes(w.w, &model.langs[lang])).collect();
++        Ok((cap(&texts.join(" ")), sureness))
++    }
++}

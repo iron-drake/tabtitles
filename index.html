@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabtitles</title>
+    <meta name="description" content="Live subtitles in two languages, made in your browser tab. Talk, and everyone in the room reads along." />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <main id="lobby" tabindex="-1">
+      <div id="forms">
+        <h1>Tabtitles</h1>
+        <p>
+          Live subtitles in two languages, made in your browser tab. Talk, and everyone in the room reads along. Only
+          the text is sent, never your voice.
+        </p>
+        <p class="notice" id="lobby-notice" role="alert" hidden></p>
+
+        <div id="start" hidden>
+          <form id="create">
+            <h2>Create a room</h2>
+            <div class="pair" role="group" aria-label="Languages" aria-describedby="pair-hint">
+              <select id="first-language" aria-label="First language"></select>
+              <span aria-hidden="true">and</span>
+              <select id="second-language" aria-label="Second language"></select>
+            </div>
+            <p class="hint" id="pair-hint">
+              People can speak either one, and read every caption in both. This cannot be changed later.
+            </p>
+            <p class="notice" role="alert" hidden></p>
+            <div class="actions"><button class="primary">Create a room</button></div>
+          </form>
+
+          <form id="find">
+            <h2>Join a room</h2>
+            <label for="room-code">Room code</label>
+            <input
+              id="room-code"
+              inputmode="numeric"
+              autocapitalize="none"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="room-hint"
+              required
+            />
+            <p class="hint" id="room-hint">12 digits. You can also paste the invite link.</p>
+            <p class="notice" role="alert" hidden></p>
+            <div class="actions"><button>Join</button></div>
+          </form>
+        </div>
+
+        <form id="join" hidden>
+          <h2 id="join-title" tabindex="-1"></h2>
+          <p id="join-languages"></p>
+          <div class="actions"><button type="button" class="copy-link">Copy invite link</button></div>
+          <p class="hint">
+            Anyone with the link or the code can join and read what was said. The captions are deleted 10 minutes after
+            the last person has left.
+          </p>
+
+          <label for="name">Your name</label>
+          <input id="name" name="name" autocomplete="nickname" maxlength="40" required />
+
+          <p class="hint" id="model-hint"></p>
+
+          <details>
+            <summary>Choose another speech model</summary>
+            <select id="model" aria-label="Speech model" aria-describedby="model-hint"></select>
+          </details>
+
+          <div class="actions always">
+            <button class="primary" id="speak" value="speak">Join and speak</button>
+            <button value="read" formnovalidate>Read along</button>
+          </div>
+          <p><a href="#">Create or join another room</a></p>
+        </form>
+
+        <p class="hint" id="licence">
+          © 2026 the Tabtitles authors. Free software without any warranty, under the
+          <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License</a>, version 3 or later.
+          <a href="/tabtitles-source.tar.gz" download>Source code</a>.
+          <a href="/third-party-licences.txt">Parts by others</a>.
+        </p>
+      </div>
+
+      <div class="picture" aria-hidden="true">
+        <p><span style="--color: var(--speaker-1)">Say something and it appears here as you speak.</span></p>
+        <p lang="ja"><span style="--color: var(--speaker-1)">話した言葉が、<wbr />その場で字幕になります。</span></p>
+        <p><span style="--color: var(--speaker-2)">Everyone gets a colour, like subtitles on TV.</span></p>
+      </div>
+    </main>
+
+    <div id="room" hidden>
+      <header>
+        <h1 id="room-name"></h1>
+        <button class="copy-link">Copy invite link</button>
+        <ul id="people" aria-label="People in this room"></ul>
+      </header>
+
+      <main id="panes">
+        <section class="pane">
+          <h2></h2>
+          <div class="transcript" tabindex="0" role="group" aria-label="Captions">
+            <p class="empty">Nobody has said anything yet.</p>
+            <div class="log" role="log" aria-live="off"><ol class="captions"></ol></div>
+          </div>
+          <button class="latest" hidden>Jump to latest</button>
+        </section>
+        <section class="pane">
+          <h2></h2>
+          <div class="transcript" tabindex="0" role="group" aria-label="Captions">
+            <p class="empty">Nobody has said anything yet.</p>
+            <div class="log" role="log" aria-live="off"><ol class="captions"></ol></div>
+          </div>
+          <button class="latest" hidden>Jump to latest</button>
+        </section>
+      </main>
+
+      <footer>
+        <p class="notice" id="connection" role="alert" hidden>Connection lost. Reconnecting…</p>
+        <div class="controls">
+          <button class="primary" id="mic"></button>
+          <div id="status">
+            <p id="status-text" role="status"></p>
+            <p id="status-detail"></p>
+            <p id="translation-status" role="status"></p>
+            <progress id="download" max="1" aria-label="Loading the model" hidden></progress>
+          </div>
+          <div class="setting" id="microphones" hidden>
+            <label for="microphone">Microphone</label>
+            <select id="microphone"></select>
+          </div>
+          <button id="leave">Leave</button>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

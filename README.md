@@ -1,0 +1,238 @@
+# Tabtitles
+
+Live subtitles in two languages, made in your browser tab. Open a link, talk, and everyone in the room reads along, for
+example in English and Japanese. Names and colours tell the speakers apart.
+
+Speech is turned into text and translated by models that run in each speaker's own browser. The server only passes the
+text on: no audio leaves the device, and there is no service to pay for.
+
+## Try it
+
+You need Node 22.18 or newer.
+
+```sh
+git clone https://github.com/iron-drake/tabtitles.git
+cd tabtitles
+npm install --ignore-scripts
+npm run dev
+```
+
+Open <http://localhost:5173>, create a room, join it and allow the microphone. The first time, the browser downloads a
+speech model (36 to 547 MB) from Hugging Face; after that it is cached. Open the invite link in a second window to see
+what others see. (Without `--ignore-scripts`, older versions of npm load large files that Tabtitles does not need.)
+
+### With Docker, and without Node
+
+```sh
+docker compose up --build --detach
+```
+
+Then open <http://localhost:8080>, or another port if you put for example `PORT=9000` in front of the command. This
+starts the app and a cache (Valkey), which keeps the rooms when the app restarts. Both start again after a crash or a
+reboot, until you stop them with `docker compose down`. Only this computer can open the page.
+
+## Two languages
+
+Whoever creates a room chooses its two languages. Everyone in it sees both side by side, or one above the other where
+the window is taller than wide, and can speak either of them at any time. Nobody has to tell the app which one it is. A
+room keeps its languages. If you want others, create a new one.
+
+- **The speaker's browser translates.** It sends its captions in both languages, so people who only read need no model
+  and no particular browser. The server still just passes text on.
+- **The translation is live too.** Words that come later can change the whole sentence, so it is translated anew each
+  time the caption grows.
+- **Which translator:** Chrome and Edge on computers have one built in, which is free and works on the device. The first
+  time, it needs a click or key press for each direction, so the page asks for another one. Other browsers load the
+  models that Firefox uses for web pages (50 MB for English to Japanese, 55 MB back) from Hugging Face. On 600 sentences
+  from Japanese and English business dialogues, the one in Chrome was slightly closer to the human translations.
+- **Without a translation,** for example because the translator could not be loaded, the other half shows the original
+  after a few seconds, in grey and marked "Not translated".
+- **How it knows the language:** Cohere's model finds out by itself if it knows both and they are written differently,
+  such as English and Japanese. In a test with 224 English and 120 Japanese recordings, it never took one for the other,
+  and with 120 of English with a Russian or Japanese accent only once. It made just as few mistakes as when it is told
+  the language. The first word or two can be in the wrong one for a moment, which is rare. In all other cases, TinyASR's
+  detector listens first. In a room with English and Japanese, it was wrong for 10 of 765 recordings when the speaker
+  had used the same language before, and for 7 % of them right after a change. The first words only appear once it is
+  clear, or after three seconds at the latest.
+
+## If the captions are bad
+
+- **Listen to what the model heard:** press ▶ next to one of your own captions. It plays exactly the sound that the
+  model was given. Only this page has it, and only for your last 50 captions in each language.
+- **Try another microphone.** If your computer has several, there is a list at the bottom of the room. Many Bluetooth
+  headphones switch to telephone quality as soon as their microphone is on. The page notices that and says so.
+- **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
+  that knows both languages. If not, the app says why, there or on the page where you join. Phones get TinyASR,
+  unless you pick another one.
+
+## Let other people join
+
+Browsers only allow the microphone on `https://` pages and on `localhost`, so sending people the address of your
+computer on the local network is not enough. The quickest way is a temporary tunnel, with
+[cloudflared](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)
+installed:
+
+```sh
+npm run build
+npm start
+cloudflared tunnel --url http://localhost:3000    # in a second terminal; with Docker, the port is 8080
+```
+
+It prints an `https://….trycloudflare.com` address that works until you stop it, for anyone who has it. Open it, create
+a room, and send the others the invite link, or tell them the address and the 12 digits of the room.
+
+For something permanent, the `Dockerfile` runs on any host that keeps a container running and supports WebSockets, such
+as Render or Fly.io. Set `PORT` if the host wants something other than 3000. Run exactly **one** instance (on Fly.io:
+`fly launch --ha=false --auto-stop=off`), because people on different ones would not see each other. It takes up to 30
+people in a room, 500 connections and 1000 rooms, and after 60 new rooms at once only 10 more a minute. (Without Redis,
+invite links to rooms that the server does not know do not count, because they have to work after a restart.) These
+numbers are at the top of `server/rooms.ts` and in `server/index.ts`.
+
+### Keep the rooms when the server restarts
+
+By default, rooms are only in the memory of the server. Invite links go on working after a restart, because they contain
+the languages, but the captions are gone, and so are codes that somebody wants to type. To keep them, set `REDIS_URL` to
+a Redis or anything compatible, such as Valkey. `compose.yaml` already does that. By hand:
+
+```sh
+docker run -d -p 127.0.0.1:6379:6379 valkey/valkey valkey-server --save "" --appendonly no
+REDIS_URL=redis://localhost:6379 npm start    # in PowerShell: $env:REDIS_URL='redis://localhost:6379'; npm start
+```
+
+- It holds room codes for at least 7 days after their last use, and the names and last 200 captions of a room for at
+  most 10 minutes after the last person has left. All of that is plain text for whoever has access to it. With the
+  options above it does not write anything to its disk.
+- If it does not answer, live captions go on without it.
+- It is a copy for restarts. It does not connect several servers.
+
+## How it works
+
+```
+speaker's browser                                                     server         everyone in the room
+microphone → voice detector → speech model → text ── WebSocket ──→ relay by room ──→ captions
+             (WebAssembly)    (WebGPU and/or WebAssembly)
+```
+
+1. An audio worklet cuts the microphone signal into 32 ms frames.
+2. Silero VAD decides which frames are speech. Only speech is transcribed, because speech models invent text when they
+   are given silence.
+3. While someone talks, the model transcribes what they have said so far, up to twice a second. After 0.8 s of quiet
+   the caption is finished. If its text stops in the middle of a sentence, that takes 2 s, so that people can think
+   while they speak. (Only if the device is fast enough to know the text by then, and not in Japanese, Chinese and
+   Thai, which are often written without a full stop.) After 8 s of speech, any short pause finishes the caption.
+4. The speaker's browser also translates the text into the other language of the room.
+5. The text goes to a small Node server, which passes it to the room and keeps the last 200 captions for people who
+   join late. It deletes them ten minutes after the last person has left.
+
+### Which model runs where
+
+| | Cohere's model knows both languages, and they are written differently | Other pairs |
+|---|---|---|
+| Computer | Cohere Transcribe 2 Nano (547 MB), on the GPU if possible, or TinyASR if that is too slow | TinyASR |
+| Phone | TinyASR | TinyASR |
+
+Cohere's model knows English, Arabic, Chinese, Dutch, French, German, Greek, Italian, Japanese, Korean, Polish,
+Portuguese, Spanish and Vietnamese. It first analyses the sound, which is one large matrix job, so that runs on the GPU
+through WebGPU. Writing the text then takes many small steps, where waiting for the GPU every time would cost more than
+it saves, so that part runs on the CPU as WebAssembly.
+
+[TinyASR](https://github.com/dkaraush/tinyasr) by Telegram consists of small models for a few languages each, and a
+detector that hears which language it is. The browser loads what the room needs: 76 MB for English and Japanese, 37 MB
+for English and Russian. All of it runs on the CPU, and still a phrase of 3 seconds takes only half a second on a small
+computer (Intel N300).
+
+Share of wrong words in a small test, so take it as a rough guide (for Japanese: wrong characters):
+
+| | English, meetings | English, read aloud | Spanish | French | German | Russian | Japanese, television | Japanese, read aloud |
+|---|---|---|---|---|---|---|---|---|
+| Cohere Transcribe 2 Nano | 10 % | 5 % | 2 % | 3 % | 1 % | – | 17 % | 3 % |
+| TinyASR | 17 % | 8 % | 4 % | 8 % | 4 % | 7 % | 19 % | 6 % |
+
+The meetings are 224 turns from the [AMI corpus](https://groups.inf.ed.ac.uk/ami/corpus/), many of them very short,
+recorded with headsets. Television is 120 recordings from
+[ReazonSpeech](https://research.reazon.jp/projects/ReazonSpeech/). The rest are 12 sentences per language, 24 in
+Russian, from [FLEURS](https://huggingface.co/datasets/google/fleurs). There, TinyASR got between 4 % (Thai) and 18 %
+(Danish) wrong in the other languages of this app.
+
+Before Cohere's model is used, it has to transcribe a test clip correctly. If it cannot, crashes, or needs longer than
+two seconds, the same one on the CPU or TinyASR takes over, and the page says why. Everyone can also pick a model by
+hand. If the connection breaks off during a download, it goes on from there.
+
+Phones have little memory, so there the translator is only loaded after the speech model. A page that needs too much is
+closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on.
+
+### If your GPU is not used
+
+This is about Cohere's model on computers. TinyASR, which phones get, does not use the GPU.
+
+The page where you join says why. For the GPU, the app needs Chrome or Edge 137, Firefox 153 or Safari 27, or newer, and
+the browser has to offer WebGPU on your system. As of December 2026:
+
+| | Chrome, Edge | Firefox | Safari |
+|---|---|---|---|
+| Windows | yes | yes | |
+| Mac | yes | with Apple chips | yes |
+| Linux | Intel from 11th generation Core on, NVIDIA with Wayland and driver 535 or newer | no | |
+| Android | most phones | no | |
+| iPhone, iPad | | | yes |
+
+Also check that graphics acceleration is turned on in the browser's settings. For other graphics cards on Linux, close
+Chrome and start it with `--enable-unsafe-webgpu --ozone-platform=x11 --use-angle=vulkan
+--enable-features=Vulkan,VulkanFromANGLE`. The [WebGPU wiki](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status)
+has the current state.
+
+## Good to know
+
+- People can talk at the same time, as long as each has their own microphone. Every device captions only its own, and
+  the captions grow independently, one below the other. If two people share a microphone and talk over each other,
+  most of the words are wrong.
+- The code of a room is the only protection. Anyone who has it can join and read the recent captions. The server chooses
+  it, so two rooms never have the same one. There are 10^12 of them, so nobody finds a room by guessing.
+- This makes captions, not calls: people do not hear each other through it. If you use it next to a video call, wear
+  headphones, or your microphone will caption the others as well. The same goes for several microphones in one room.
+- Captions contain mistakes, and translations add their own. Do not rely on them where a wrong word does harm. A cough
+  or a laugh sometimes becomes a short caption, such as "Yeah.".
+
+## Where things are
+
+| | |
+|---|---|
+| `src/main.ts`, `src/transcript.ts`, `src/playback.ts` | The page |
+| `src/room-client.ts`, `shared/protocol.ts` | The connection to the server, and its messages |
+| `src/speech/captioner.ts` | Microphone in, captions out |
+| `src/speech/plans.ts`, `src/speech/crashes.ts` | Which model runs on which device |
+| `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
+| `src/speech/*.worker.ts` | The voice detector and the two speech models |
+| `src/translate/` | The translators: the browser's own, and Firefox's |
+| `src/steady-fetch.ts` | Downloads that go on after an interruption |
+| `tools/merge-steps.ts` | Made the version of Cohere's encoder that browsers run faster |
+| `tools/tinyasr/` | Made TinyASR's engine: its source code, our changes to it, and a script that builds it |
+| `server/` | The relay with its rooms, their copy in Redis, and the web server for the built page |
+
+`npm test` runs the tests, `npm run typecheck` checks the types.
+
+## Licence
+
+© 2026 the Tabtitles authors. Tabtitles is free software without any warranty, under the
+[GNU General Public License](LICENSE), version 3 or later. You may use, change and share it, as long as others get the
+source code of your version under the same licence. That includes people who only open its page, because their browsers
+get a copy of it. So `npm run build` also packs the source code into an archive, and the start page links to it. If you
+add a folder to the project, add it to the list in `vite.config.ts`.
+
+The reason for this licence is TinyASR, which has the same. `tools/tinyasr` contains the source code of the version used
+here.
+
+## Credits
+
+Speech models: [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) by Cohere
+(Apache 2.0), run by a pre-release of [Transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) and
+ONNX Runtime Web (MIT), and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) by Telegram (GPL 3.0 or later).
+Translation: the engine and models of [Firefox Translations](https://github.com/mozilla/translations) by Mozilla
+(MPL 2.0).
+
+Included in this repository: the engines of TinyASR and Firefox Translations, a changed version of the plan of Cohere's
+encoder (Apache 2.0), the [Silero](https://github.com/snakers4/silero-vad) voice detector (MIT), and a few seconds of
+John F. Kennedy's 1961 inaugural address (public domain), which the page uses to check that a model works on the device.
+The typeface is
+[Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) (SIL Open Font License 1.1).
+The texts of these licences are in `public/third-party-licences.txt`, and the page has a link to them.

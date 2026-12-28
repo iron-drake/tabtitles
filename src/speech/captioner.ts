@@ -1,0 +1,443 @@
+// Microphone in, captions out. Owns the audio graph, the voice detector and the speech model,
+// and switches to another model when the current one cannot run on this device.
+
+import type { Language, Pair } from '../../shared/languages.ts';
+import { languageOf } from '../languages.ts';
+import { Unreachable, loadFile } from '../steady-fetch.ts';
+import captureWorklet from './capture.worklet.ts?worker&url';
+import { endsSentence, withoutLastWord } from './clean-text.ts';
+import { DecodeQueue, type DecodeJob } from './decode-queue.ts';
+import {
+  describeSlowness,
+  onDevice,
+  planOf,
+  plansFor,
+  rememberSpeed,
+  thisDevice,
+  type ModelChoice,
+  type Plan,
+} from './plans.ts';
+import { Recognizer, type LoadingNews } from './recognizer.ts';
+import { SAMPLE_RATE, type MidSentence, type SegmentEvent } from './segmenter.ts';
+import type { Transcript } from './serve.ts';
+import { isTelephone } from './telephone.ts';
+import type { DetectorNews } from './vad.worker.ts';
+
+export type Status =
+  | { state: 'off'; problem?: string }
+  | ({ state: 'starting'; step: 'microphone' | 'model'; plan?: Plan } & LoadingNews)
+  | {
+      state: 'on';
+      plan: Plan;
+      milliseconds: number;
+      speaking: boolean;
+      behind: boolean;
+      silent: boolean;
+      unclear: boolean;
+      /** The microphone has telephone quality. */
+      telephone: boolean;
+      /** Not listening at the moment. */
+      paused: boolean;
+      /** Why no better model is used, if one was tried. */
+      problem: string;
+      /** Its `deviceId`. */
+      microphone: string;
+    };
+
+export interface CaptionerEvents {
+  status(status: Status): void;
+  /** Microphone loudness from 0 to 1, about 30 times a second. */
+  level(level: number): void;
+}
+
+export interface StartOptions {
+  /** They may switch between these two at any time. */
+  pair: Pair;
+  choice: ModelChoice;
+  /**
+   * Called repeatedly for one `id` as the text improves. An empty final means nothing was said.
+   * May still be called after `stop()`, for the last words before it.
+   */
+  onCaption(caption: { id: string; text: string; final: boolean; lang: Language }): void;
+  /** Exactly what the speech model was given for a finished caption, just before `onCaption`. */
+  onSound(id: string, samples: Float32Array): void;
+  /** The `deviceId` of the one to use, if it is there. */
+  microphone?: string;
+}
+
+/** From turning the microphone on until turning it off. */
+interface Session extends StartOptions {
+  id: string;
+  abort: AbortController;
+  recognizer: Promise<Recognizer>;
+  /** The line to the voice detector: frames of audio and news of unfinished sentences go in, utterances come back. */
+  detector?: MessagePort;
+  /** The languages of unfinished utterances, if the model says which one it heard. */
+  heard: Map<string, Transcript['heard']>;
+  /** The language of their last sentence. */
+  before?: Language;
+}
+
+type Job = DecodeJob & { session: Session; number: number };
+
+/** Needing longer than this for a 3 s clip is too slow for live captions. */
+const TOO_SLOW_MS = 2000;
+/** Not one sound for this long, not even noise, means that the microphone is muted or broken. */
+const SILENT_MS = 5000;
+/** If nothing has been heard of the voice detector for this long, it does not come any more. */
+const DETECTOR_MS = 60_000;
+/** Speech of this length always gives some text, unless it is in a language the model does not expect. */
+const UNCLEAR_SAMPLES = 3 * SAMPLE_RATE;
+/** Shorter ones can consist of vowels only, which hardly have any high tones. */
+const TELEPHONE_SAMPLES = 2 * SAMPLE_RATE;
+/** The most audio to transcribe in one go. The models are not made for much more. */
+const JOINED_SAMPLES = 25 * SAMPLE_RATE;
+/** So many utterances waiting for their text means that the device is too slow. */
+const BEHIND = 3;
+
+export class Captioner {
+  #events: CaptionerEvents;
+  #session: Session | null = null;
+  /** The model in use while listening; null while off or getting ready. */
+  #active: Recognizer | null = null;
+  #speaking = false;
+  #silent = false;
+  #unclear = false;
+  /** So many sentences in a row had telephone quality. */
+  #telephone = 0;
+
+  #detector: { worker: Worker; ready: Promise<void> } | null = null;
+  #queue: DecodeQueue<Job> = new DecodeQueue(
+    (job) => this.#decode(job),
+    ({ session, utterance, number, audio, final, paused }, text) => {
+      const heard = session.heard.get(utterance);
+      const lang = heard?.language ?? languageOf(text, session.pair);
+      if (final) session.heard.delete(utterance);
+      if (paused && !endsSentence(text, lang)) {
+        session.detector!.postMessage({ utterance: number, samples: audio.length } satisfies MidSentence);
+      }
+      // Mid-speech, the audio stops halfway through the last word and the model guesses the rest of it.
+      if (!final && !paused) text = withoutLastWord(text, lang);
+      // The first words come a little later rather than in the wrong language.
+      const tooEarly = !final && heard && !heard.clear && audio.length < UNCLEAR_SAMPLES;
+      if (final && text) {
+        session.before = lang;
+        session.onSound(utterance, audio);
+        if (session === this.#session && audio.length > TELEPHONE_SAMPLES) {
+          this.#telephone = isTelephone(audio) ? this.#telephone + 1 : 0;
+        }
+      }
+      if (final || (text && !tooEarly)) session.onCaption({ id: utterance, text, final, lang });
+      this.#reportOn();
+    },
+    (a, b) =>
+      a.session === b.session &&
+      a.audio.length + b.audio.length <= JOINED_SAMPLES &&
+      this.#queue.backlog >= BEHIND, // or two sentences in different languages would become one
+  );
+
+  /** Stays, so that turning the microphone on again is instant. But only one, because phones have little memory. */
+  #loaded: Recognizer | null = null;
+  #loading: Recognizer | null = null;
+  #crashedOnce = new Set<Plan>();
+  /** Too slow here, does not work at all, or crashed twice, in words for people who wonder why it is not used. */
+  #avoid = new Map<Plan, string>();
+  /** Those that could not be downloaded this time. */
+  #missing = new Map<Plan, string>();
+  /** Those of the models that would have been better than the one in use. */
+  #problem = '';
+  #microphone = '';
+  #paused = false;
+
+  constructor(events: CaptionerEvents) {
+    this.#events = events;
+  }
+
+  /** Call from a click: browsers only allow audio to start that way. */
+  async start(options: StartOptions): Promise<void> {
+    this.#endSession(); // without cancelling a download, because the next session may need the same model
+    if (options.choice !== 'auto') this.#avoid.delete(planOf(options.choice, options.pair)); // picked on purpose, so try again
+    this.#missing.clear();
+    const abort = new AbortController();
+    const { signal } = abort;
+    const context = new AudioContext({ sampleRate: SAMPLE_RATE }); // the browser converts the microphone's rate
+    signal.addEventListener('abort', () => void context.close());
+    const recognizer = new Promise<never>(() => {});
+    const session: Session = { ...options, id: Date.now().toString(36), abort, recognizer, heard: new Map() };
+    this.#session = session;
+    try {
+      this.#events.status({ state: 'starting', step: 'microphone' });
+      const microphone = await openMicrophone(options.microphone);
+      if (signal.aborted) return stopTracks(microphone);
+      signal.addEventListener('abort', () => stopTracks(microphone));
+      const track = microphone.getAudioTracks()[0]!;
+      track.onended = () => this.#fail(session, 'The microphone was disconnected.');
+      this.#microphone = track.getSettings().deviceId ?? '';
+
+      session.recognizer = this.#bestModel(session);
+      session.detector = this.#openDetector(session);
+      const capture = loadFile(captureWorklet).then(() => context.audioWorklet.addModule(captureWorklet));
+      const [model] = await Promise.all([session.recognizer, this.#detector!.ready, capture]);
+      if (signal.aborted) return;
+      this.#connect(session, context, microphone);
+      this.#active = model;
+      this.#reportOn();
+    } catch (error) {
+      if (!signal.aborted) this.#fail(session, explain(error));
+    }
+  }
+
+  /** Whether not to listen for a while, for example because the page plays something itself. */
+  set paused(paused: boolean) {
+    this.#paused = paused;
+    if (paused) this.#session?.detector?.postMessage(null); // ends the sentence, or it would go on afterwards
+    this.#reportOn();
+  }
+
+  /** Words already spoken are still transcribed. */
+  stop(): void {
+    this.#loading?.close();
+    this.#loading = null;
+    this.#endSession();
+  }
+
+  #endSession(): void {
+    if (!this.#session) return;
+    this.#session.abort.abort();
+    this.#session = null;
+    this.#active = null;
+    this.#speaking = this.#silent = this.#unclear = false;
+    this.#telephone = 0;
+    this.#events.level(0);
+    this.#events.status({ state: 'off' });
+  }
+
+  #fail(session: Session, problem: string): void {
+    if (session !== this.#session) return;
+    this.stop();
+    this.#events.status({ state: 'off', problem });
+  }
+
+  #loadDetector(): { worker: Worker; ready: Promise<void> } {
+    const worker = new Worker(new URL('./vad.worker.ts', import.meta.url), { type: 'module', name: 'voice-detector' });
+    const broken = (reason: string) => {
+      clearTimeout(timer);
+      worker.terminate();
+      if (this.#detector?.worker !== worker) return;
+      this.#detector = null; // so that the next attempt starts with a new one
+      if (this.#session) this.#fail(this.#session, `The voice detector does not work: ${reason}`);
+    };
+    const patience = () => setTimeout(() => broken('it could not be loaded. Is your internet connection slow?'), DETECTOR_MS);
+    let timer = patience();
+    worker.onerror = ({ message }) => broken(message || 'it could not be loaded');
+    const ready = new Promise<void>((resolve) => {
+      worker.onmessage = ({ data }: MessageEvent<DetectorNews>) => {
+        clearTimeout(timer);
+        if (data === 'ready') resolve();
+        else timer = patience();
+      };
+    });
+    return { worker, ready };
+  }
+
+  #openDetector(session: Session): MessagePort {
+    this.#detector ??= this.#loadDetector();
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }: MessageEvent<SegmentEvent>) => this.#heard(session, data);
+    this.#detector.worker.postMessage(port2, [port2]);
+    session.abort.signal.addEventListener('abort', () => port1.postMessage(null)); // end of audio
+    return port1;
+  }
+
+  #connect(session: Session, context: AudioContext, microphone: MediaStream): void {
+    const { signal } = session.abort;
+    // No output: iPhones keep a page listening in the background only if it cannot play anything.
+    const capture = new AudioWorkletNode(context, 'capture', {
+      channelCount: 1,
+      channelCountMode: 'explicit',
+      numberOfOutputs: 0,
+    });
+    let lastSound = performance.now();
+    capture.port.onmessage = ({ data: frame }: MessageEvent<Float32Array>) => {
+      if (session !== this.#session) return;
+      const loudness = this.#paused ? 0 : Math.sqrt(frame.reduce((sum, v) => sum + v * v, 0) / frame.length);
+      if (loudness > 0 || this.#paused) lastSound = performance.now();
+      this.#events.level(Math.min(1, loudness * 8));
+      if (!this.#paused) session.detector!.postMessage(frame, [frame.buffer]);
+    };
+    context.createMediaStreamSource(microphone).connect(capture);
+
+    // Phones pause audio during calls and while the browser is in the background.
+    const resume = () => void context.resume().catch(() => {});
+    resume();
+    document.addEventListener('visibilitychange', resume, { signal });
+    const timer = setInterval(() => {
+      const silent = performance.now() - lastSound > SILENT_MS;
+      if (silent === this.#silent) return;
+      this.#silent = silent;
+      this.#reportOn();
+    }, 1000);
+    signal.addEventListener('abort', () => clearInterval(timer));
+  }
+
+  #heard(session: Session, event: SegmentEvent): void {
+    if (event.type !== 'snapshot' && session === this.#session) {
+      this.#speaking = event.type === 'start';
+      this.#reportOn();
+    }
+    if (event.type === 'snapshot' || event.type === 'end') {
+      this.#queue.add({
+        session,
+        utterance: `${session.id}-${event.utterance}`,
+        number: event.utterance,
+        audio: event.audio,
+        final: event.type === 'end',
+        paused: event.type === 'snapshot' && event.paused,
+      });
+    }
+  }
+
+  async #decode({ session, utterance, audio }: Job): Promise<string | null> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const recognizer = await session.recognizer.catch(() => null);
+      if (!recognizer) return null;
+      try {
+        const { text, heard } = await recognizer.transcribe(audio, session.pair, session.before);
+        if (text) session.heard.set(utterance, heard);
+        if (session === this.#session && (text || audio.length >= UNCLEAR_SAMPLES)) this.#unclear = !text;
+        return text;
+      } catch (error) {
+        console.warn(`${recognizer.plan.name} stopped working.`, error);
+        this.#discard(recognizer);
+        if (session !== this.#session) return null;
+        this.#active = null;
+        session.recognizer = this.#bestModel(session);
+        session.recognizer.then(
+          (replacement) => {
+            if (session !== this.#session) return;
+            this.#active = replacement;
+            this.#reportOn();
+          },
+          (reason) => this.#fail(session, explain(reason)),
+        );
+      }
+    }
+    return null;
+  }
+
+  #discard(recognizer: Recognizer): void {
+    recognizer.close();
+    const { plan } = recognizer;
+    if (this.#loaded !== recognizer) return;
+    this.#loaded = null;
+    // Anything can go wrong once, such as a laptop waking from sleep.
+    if (this.#crashedOnce.has(plan)) this.#avoid.set(plan, `${onDevice(plan)} stopped working twice.`);
+    this.#crashedOnce.add(plan);
+  }
+
+  /** The first model in the list that works here at a usable speed. */
+  async #bestModel({ pair, choice, abort: { signal } }: Session): Promise<Recognizer> {
+    const plans = plansFor(pair, choice, await thisDevice());
+    const last = plans.at(-1)!;
+    let problem: unknown;
+    const use = (recognizer: Recognizer) => {
+      const better = plans.slice(0, plans.indexOf(recognizer.plan));
+      this.#problem = better.flatMap((plan) => this.#avoid.get(plan) ?? this.#missing.get(plan) ?? []).join(' ');
+      return recognizer;
+    };
+    let megabytes = Infinity;
+    // The last one gets a second chance. In rare cases a browser locks up while starting a model.
+    for (const plan of [...plans, last]) {
+      if (this.#avoid.has(plan) && plan !== last) continue;
+      if (plan.megabytes >= megabytes) continue; // than one that this connection was too weak for
+      try {
+        const recognizer = this.#loaded?.plan === plan ? this.#loaded : await this.#load(plan, signal);
+        signal.throwIfAborted(); // then it is up to the next session what to do with this model
+        // Someone who picked a slow model on purpose gets it.
+        const enough = recognizer.milliseconds < TOO_SLOW_MS;
+        rememberSpeed(plan.id, recognizer.milliseconds, enough);
+        if (enough || plan.id === choice || plan === last) return use(recognizer);
+        this.#avoid.set(plan, describeSlowness(plan, recognizer.milliseconds));
+        console.info(this.#avoid.get(plan));
+        this.#loaded = null;
+        recognizer.close();
+      } catch (error) {
+        if (signal.aborted) throw error;
+        console.warn(`${plan.name} could not be started.`, error);
+        const why = `${onDevice(plan)} could not be started: ${sentence((error as Error).message)}`;
+        if (error instanceof Unreachable) this.#missing.set(plan, why);
+        else this.#avoid.set(plan, why);
+        if (error instanceof Unreachable) megabytes = plan.megabytes;
+        problem = error;
+      }
+    }
+    this.#avoid.clear(); // nothing works, so it is probably the network: next time, try them all again
+    throw problem;
+  }
+
+  async #load(plan: Plan, signal: AbortSignal): Promise<Recognizer> {
+    signal.throwIfAborted(); // before reporting anything
+    const report = (news: LoadingNews = {}) => {
+      if (!this.#active) this.#events.status({ state: 'starting', step: 'model', plan, ...news });
+    };
+    report();
+    this.#loaded?.close();
+    this.#loaded = null;
+    if (this.#loading?.plan !== plan) {
+      this.#loading?.close();
+      this.#loading = new Recognizer(plan, report);
+    }
+    const recognizer = this.#loading;
+    try {
+      await recognizer.ready;
+      this.#loaded = recognizer;
+      return recognizer;
+    } finally {
+      if (this.#loading === recognizer) this.#loading = null;
+    }
+  }
+
+  #reportOn(): void {
+    if (!this.#active) return;
+    const { plan, milliseconds } = this.#active;
+    this.#events.status({
+      state: 'on',
+      plan,
+      milliseconds,
+      speaking: this.#speaking,
+      behind: this.#queue.backlog >= BEHIND,
+      silent: this.#silent,
+      unclear: this.#unclear,
+      telephone: this.#telephone > 1,
+      paused: this.#paused,
+      problem: this.#problem,
+      microphone: this.#microphone,
+    });
+  }
+}
+
+async function openMicrophone(deviceId?: string): Promise<MediaStream> {
+  if (!navigator.mediaDevices) throw new Error('browsers only allow the microphone on https:// pages and on localhost.');
+  return navigator.mediaDevices.getUserMedia({
+    // Speech models cope with noise better than with what noise suppression does to a voice.
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true, deviceId },
+  });
+}
+
+const stopTracks = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
+
+function explain(error: unknown): string {
+  const { name, message } = error as Error;
+  switch (name) {
+    case 'NotAllowedError':
+      return 'The microphone is blocked. Allow it in the address bar or in your system settings, then try again.';
+    case 'NotFoundError':
+      return 'No microphone was found.';
+    case 'NotReadableError':
+      return 'The microphone is in use by another app.';
+    default:
+      return `Captioning could not start: ${sentence(message)}`;
+  }
+}
+
+const sentence = (text: string) => text.replace(/\.?$/, '.');

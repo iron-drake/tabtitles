@@ -1,0 +1,24 @@
+# Tabtitles and a cache for its rooms, both on this computer:
+#
+#   docker compose up --build --detach
+#
+# Then open http://localhost:8080. For another port, put for example PORT=9000 in front of the command.
+
+name: tabtitles
+
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    environment:
+      PORT: 8080
+      REDIS_URL: redis://cache:6379
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080" # without the address, everyone in the network could open it
+    depends_on:
+      - cache
+
+  cache:
+    image: valkey/valkey:9-alpine
+    restart: unless-stopped
+    command: valkey-server --save "" --appendonly no # keeps everything in memory, nothing on the disk

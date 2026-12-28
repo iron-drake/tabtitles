@@ -1,0 +1,519 @@
+/* Speaker colours follow broadcast subtitles: white, yellow, cyan and green on black, then a few
+   more in the same spirit. All are at least 10:1 against the background. */
+:root {
+  color-scheme: dark;
+  --black: #0c0d10;
+  --panel: #17191e;
+  --line: #3a3e48;
+  --edge: #767c8a; /* of buttons and fields, at least 4:1 */
+  --text: #fff;
+  --muted: #b4b9c5;
+  --accent: #ffe14d;
+  --speaker-1: #ffffff;
+  --speaker-2: #ffe14d;
+  --speaker-3: #5fe9f5;
+  --speaker-4: #6df28a;
+  --speaker-5: #ffb7e1;
+  --speaker-6: #ffbe85;
+  --speaker-7: #cdbdff;
+  --speaker-8: #c9e88b;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+html {
+  scroll-padding-bottom: 6rem; /* the height of .actions, which must not cover the field in use */
+}
+body {
+  background: var(--black);
+  color: var(--text);
+  font: 1.0625rem/1.5 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
+}
+[hidden] {
+  display: none !important;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Controls ---- */
+
+button,
+input,
+select {
+  min-height: 2.75rem;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--edge);
+  border-radius: 0.5rem;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+select {
+  padding-inline-end: 2.25rem;
+  appearance: none;
+  background: var(--panel) no-repeat right 0.75rem center / 0.75rem
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='white' stroke-width='2'%3E%3Cpath d='m1 1 5 5 5-5'/%3E%3C/svg%3E");
+}
+button {
+  cursor: pointer;
+  font-weight: 600;
+  white-space: nowrap;
+}
+button:hover {
+  border-color: var(--muted);
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #0c0d10;
+}
+.primary:hover {
+  border-color: #fff;
+}
+:focus-visible {
+  outline: 3px solid var(--speaker-3);
+  outline-offset: 2px;
+}
+.notice {
+  margin: 0;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.5rem;
+  background: #4a1d1d;
+  color: #ffd9d6;
+}
+
+/* ---- Lobby ---- */
+
+#lobby {
+  display: grid;
+  grid-template-columns: minmax(22rem, 34rem) 1fr;
+  min-height: 100%;
+}
+#forms,
+#forms form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+#forms {
+  justify-content: center;
+  padding: 2rem clamp(1.25rem, 5vw, 4rem);
+}
+#forms h1 {
+  margin: 0;
+  font-size: clamp(2.25rem, 5vw, 3.25rem);
+  font-weight: 750;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+#forms h2 {
+  margin: 1rem 0 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+#forms p {
+  margin: 0;
+}
+#forms h1 + p {
+  margin: 0.75rem 0 0;
+  font-size: 1.1875rem;
+}
+#forms form > label {
+  margin-top: 0.875rem;
+  font-weight: 600;
+}
+#forms form > input,
+#forms select {
+  width: 100%;
+}
+#find {
+  margin-top: 2rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+#forms a {
+  color: inherit;
+}
+#forms #licence {
+  margin-top: 2rem;
+  font-size: 0.9375rem;
+}
+summary {
+  width: fit-content;
+  margin-block: 0.375rem;
+  cursor: pointer;
+}
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+}
+@media (max-width: 20rem) {
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.hint {
+  color: var(--muted);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-top: 0.625rem;
+}
+/* Always in view, also on a small laptop. */
+.actions.always {
+  position: sticky;
+  bottom: 0;
+  padding-block: 1.25rem;
+  background: var(--black);
+}
+
+/* An out-of-focus evening scene with boxed subtitles, the way they look on television. */
+.picture {
+  position: sticky; /* because the form can be taller than the window */
+  top: 0;
+  display: grid;
+  height: 100dvh;
+  align-content: end;
+  justify-items: center;
+  gap: 0.75rem;
+  padding: 3rem 2rem 4rem;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 24% 26%, #ffd49acc 0 5rem, transparent 5.6rem),
+    radial-gradient(circle at 38% 40%, #ff9f6b99 0 3.4rem, transparent 4rem),
+    radial-gradient(circle at 68% 20%, #9fd8ffb3 0 4rem, transparent 4.6rem),
+    radial-gradient(circle at 82% 38%, #6fb4e699 0 6rem, transparent 6.8rem),
+    radial-gradient(circle at 54% 14%, #ffe9c2aa 0 2.2rem, transparent 2.7rem),
+    radial-gradient(circle at 12% 52%, #d9766a80 0 4.4rem, transparent 5.2rem),
+    linear-gradient(#28345a, #6a4560 55%, #1a1626);
+}
+.picture p {
+  max-width: 24ch;
+  margin: 0;
+  font-size: clamp(1.375rem, 2.4vw, 2.125rem);
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+}
+.picture p:lang(ja) {
+  word-break: keep-all; /* only at the <wbr>, not in the middle of a word */
+}
+.picture span {
+  padding: 0.1em 0.35em;
+  background: #000;
+  color: var(--color);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* ---- Room ---- */
+
+#room {
+  display: grid;
+  /* Never wider than the window, however many people there are, and room for a few lines at 300 % zoom. */
+  grid-template: auto minmax(9rem, 1fr) auto / minmax(0, 1fr);
+  height: 100dvh;
+}
+#room header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem clamp(1rem, 3vw, 2rem);
+  border-bottom: 1px solid var(--line);
+}
+#room-name {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+#people {
+  position: relative; /* keeps the visually hidden text inside from widening the page */
+  display: flex;
+  flex: 1 1 16rem;
+  gap: 1.25rem;
+  justify-content: safe flex-end; /* "safe", or the first ones could not be scrolled to */
+  /* The padding makes room for the ring of whoever speaks, which would otherwise be cut off. */
+  margin: 0 -0.375rem;
+  padding: 0.375rem;
+  overflow-x: auto;
+  list-style: none;
+}
+#people li {
+  flex: none;
+}
+/* Filled while the microphone is on, hollow while it is off, with a ring while they speak. All of it is
+   made of borders and outlines, because high contrast themes remove backgrounds and shadows. */
+#people li::before {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-inline-end: 0.625rem;
+  border: 2px solid var(--color);
+  border-radius: 50%;
+  content: '';
+}
+#people li:is(.listening, .speaking)::before {
+  width: 0;
+  height: 0;
+  border-width: 0.5rem;
+}
+#people li.speaking::before {
+  outline: 2px solid var(--color);
+  outline-offset: 3px;
+}
+#people li.loading::before {
+  border-style: dotted;
+}
+
+/* Two languages are side by side, or one above the other where the window is taller than wide. */
+#panes {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+@media (orientation: portrait) {
+  #panes {
+    grid-auto-flow: row;
+    grid-auto-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.pane + .pane {
+  border-inline-start: 1px solid var(--edge);
+}
+@media (orientation: portrait) {
+  .pane + .pane {
+    border-block-start: 1px solid var(--edge);
+    border-inline-start: 0;
+  }
+  /* Two lines or more in each half, also when zoomed in. Then the page scrolls. */
+  #room {
+    grid-template-rows: auto minmax(17rem, 1fr) auto;
+  }
+  #panes .transcript {
+    padding-block: 0.875rem 1rem;
+  }
+}
+.pane h2 {
+  margin: 0;
+  padding: 0.5rem clamp(1rem, 3vw, 2rem);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 600;
+}
+.transcript {
+  flex: 1;
+  min-height: 0;
+  padding: 1.5rem clamp(1rem, 3vw, 2rem) 2rem;
+  overflow-y: auto;
+  outline-offset: -3px;
+}
+.captions {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+.empty {
+  max-width: 46rem;
+  margin: 0 auto;
+  color: var(--muted);
+  font-size: 1.375rem;
+}
+.captions li {
+  margin-top: 1.5rem;
+  color: var(--color);
+  overflow-wrap: anywhere;
+}
+.captions li.continued {
+  margin-top: 0.35rem;
+}
+.captions li:first-child {
+  margin-top: 0;
+}
+.continued .name {
+  display: none;
+}
+.name {
+  font-weight: 700;
+}
+.text {
+  margin: 0;
+  font-size: clamp(1.375rem, 1.1rem + 1.2vw, 1.875rem);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.untranslated :is(.text, small) {
+  color: var(--muted);
+}
+/* Plays what the speech model was given. */
+.play {
+  min-height: 0;
+  margin-inline-start: 0.5rem;
+  padding: 0.3125rem 0.625rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1;
+}
+.unsure {
+  color: color-mix(in srgb, currentcolor 62%, var(--black));
+}
+/* Text that may still change ends in a cursor. */
+.interim .text::after {
+  display: inline-block;
+  height: 0.9em;
+  margin-inline-start: 0.2em;
+  border-inline-start: 0.5em solid;
+  content: '';
+  vertical-align: -0.08em;
+  animation: blink 1s steps(2, jump-none) infinite;
+}
+@keyframes blink {
+  to {
+    opacity: 0.15;
+  }
+}
+
+#room footer {
+  position: relative;
+  padding: 0.75rem clamp(1rem, 3vw, 2rem) max(0.75rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+#connection {
+  margin-bottom: 0.75rem;
+}
+.latest {
+  position: absolute;
+  bottom: 0.75rem;
+  left: 50%;
+  translate: -50%;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+#mic {
+  min-width: 13rem;
+}
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0; /* names of microphones can be long */
+}
+.setting select {
+  min-width: 0;
+  max-width: 16rem;
+  text-overflow: ellipsis;
+}
+/* While listening, the outline follows the loudness of the microphone. */
+#mic.on {
+  box-shadow: 0 0 0 calc(var(--level, 0) * 0.6rem) color-mix(in srgb, var(--accent) 45%, transparent);
+}
+#status {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+#status p {
+  margin: 0;
+  line-height: 1.35;
+}
+#status.problem #status-text {
+  color: #ffb4ad;
+}
+#status-detail,
+#translation-status {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+#download {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  height: 0.375rem;
+  margin-top: 0.375rem;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 56rem) {
+  #lobby {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .picture {
+    position: static;
+    order: -1;
+    height: auto;
+    padding: 1.5rem 1rem;
+  }
+  .picture p {
+    font-size: 1.125rem;
+  }
+  .picture p:nth-child(n + 3) {
+    display: none;
+  }
+  /* Whoever opens an invite link wants to get to the captions. */
+  #lobby:has(#join:not([hidden])) .picture {
+    display: none;
+  }
+  #forms {
+    justify-content: start;
+    max-width: 34rem;
+  }
+}
+@media (max-width: 34rem) {
+  #people {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  #mic {
+    flex: 1 1 100%;
+  }
+  #status {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .setting,
+  .setting select {
+    flex: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .interim .text::after {
+    animation: none;
+  }
+}

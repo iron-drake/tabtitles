@@ -1,0 +1,74 @@
+// What the workers of all speech models have in common. The page sends one request at a time and waits for the answer.
+// After any error a worker is finished, and the page starts a new one.
+
+import type { Language, Pair } from '../../shared/languages.ts';
+import { Unreachable, loadFile } from '../steady-fetch.ts';
+import type { Plan } from './plans.ts';
+import selfTest from './self-test.wav?url';
+
+export type AsrRequest =
+  | { type: 'load'; plan: Plan }
+  /** It is in one of these two languages. `before` is the one that they spoke last. */
+  | { type: 'transcribe'; audio: Float32Array; pair: Pair; before?: Language };
+export interface Transcript {
+  text: string;
+  /** Which of the two languages it is, from models that say so. If it is not `clear`, more speech may change that. */
+  heard?: { language: Language; clear: boolean };
+}
+export type AsrResponse =
+  | { type: 'progress'; loaded: number; total: number }
+  /**
+   * Still busy with a long step. Without a sign of life for a while, the page gives up on this worker. `trouble` means
+   * that the connection broke off.
+   */
+  | { type: 'working'; trouble?: boolean }
+  /** `milliseconds` is how long this device takes to transcribe a 3 s clip. */
+  | { type: 'ready'; milliseconds: number }
+  | ({ type: 'text' } & Transcript)
+  /** `unreachable` if the model could not be downloaded, so there is nothing wrong with the model or this device. */
+  | { type: 'error'; message: string; unreachable?: boolean };
+
+export interface SpeechModel {
+  load(plan: Plan): Promise<void>;
+  transcribe(audio: Float32Array, pair: Pair, before?: Language): Transcript | Promise<Transcript>;
+  /** Transcribes a clip that says "And so, my fellow Americans". Throws if that goes wrong. */
+  test(clip: Float32Array): void | Promise<void>;
+}
+
+export const reply = (message: AsrResponse) => self.postMessage(message);
+export const working = (trouble?: boolean) => reply({ type: 'working', trouble });
+
+/** Loads a file of this app. */
+export const loadOurs = (file: string) => loadFile(new URL(file, self.location.origin).href, working);
+
+/** By itself, "Failed to fetch" would not tell anyone that their network blocks this site. */
+export async function fromHuggingFace<T>(download: Promise<T>): Promise<T> {
+  return download.catch((error: Error) => {
+    if (!(error instanceof Unreachable)) throw error;
+    throw new Unreachable(`the speech model could not be downloaded from huggingface.co (${error.message})`);
+  });
+}
+
+export function serve(model: SpeechModel): void {
+  self.onmessage = async ({ data }: MessageEvent<AsrRequest>) => {
+    try {
+      if (data.type === 'load') reply({ type: 'ready', milliseconds: await start(model, data.plan) });
+      else reply({ type: 'text', ...(await model.transcribe(data.audio, data.pair, data.before)) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      reply({ type: 'error', message, unreachable: error instanceof Unreachable });
+    }
+  };
+}
+
+async function start(model: SpeechModel, plan: Plan): Promise<number> {
+  const [wav] = await Promise.all([loadOurs(selfTest), model.load(plan)]);
+  const clip = Float32Array.from(new Int16Array(wav, 44), (sample) => sample / 32768);
+  // The first time takes longer, because the browser still has to compile something.
+  working();
+  await model.test(clip);
+  working();
+  const startedAt = performance.now();
+  await model.test(clip);
+  return performance.now() - startedAt;
+}
