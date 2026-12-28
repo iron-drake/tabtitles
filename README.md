@@ -3,12 +3,14 @@
 Live subtitles in two languages, made in your browser tab. Open a link, talk, and everyone in the room reads along, for
 example in English and Japanese. Names and colours tell the speakers apart.
 
-Speech is turned into text and translated by models that run in each speaker's own browser. The server only passes the
-text on: no audio leaves the device, and there is no service to pay for.
+**The server cannot listen in or read the conversation.** Speech is turned into text and translated by models that run in
+each speaker's own browser, so no audio leaves the device. The text is then encrypted for the people in the room, and the
+server passes it on without having the key. ([What exactly that means](#what-the-server-knows).) There is also no service
+to pay for.
 
 ## Try it
 
-You need Node 22.18 or newer.
+It runs at <https://tabtitles.com>. To run it yourself, you need Node 22.18 or newer.
 
 ```sh
 git clone https://github.com/iron-drake/tabtitles.git
@@ -38,7 +40,7 @@ the window is taller than wide, and can speak either of them at any time. Nobody
 room keeps its languages. If you want others, create a new one.
 
 - **The speaker's browser translates.** It sends its captions in both languages, so people who only read need no model
-  and no particular browser. The server still just passes text on.
+  and no particular browser. The server still just passes encrypted text on.
 - **The translation is live too.** Words that come later can change the whole sentence, so it is translated anew each
   time the caption grows.
 - **Which translator:** Chrome and Edge on computers have one built in, which is free and works on the device. The first
@@ -67,8 +69,8 @@ room keeps its languages. If you want others, create a new one.
 
 ## Let other people join
 
-Browsers only allow the microphone on `https://` pages and on `localhost`, so sending people the address of your
-computer on the local network is not enough. The quickest way is a temporary tunnel, with
+Browsers only allow the microphone and encryption on `https://` pages and on `localhost`, so sending people the address
+of your computer on the local network is not enough. The quickest way is a temporary tunnel, with
 [cloudflared](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)
 installed:
 
@@ -79,7 +81,7 @@ cloudflared tunnel --url http://localhost:3000    # in a second terminal; with D
 ```
 
 It prints an `https://….trycloudflare.com` address that works until you stop it, for anyone who has it. Open it, create
-a room, and send the others the invite link, or tell them the address and the 12 digits of the room.
+a room, and send the others the invite link, or tell them the address and the code of the room.
 
 For something permanent, the `Dockerfile` runs on any host that keeps a container running and supports WebSockets, such
 as Render or Fly.io. Set `PORT` if the host wants something other than 3000. Run exactly **one** instance (on Fly.io:
@@ -87,6 +89,10 @@ as Render or Fly.io. Set `PORT` if the host wants something other than 3000. Run
 people in a room, 500 connections and 1000 rooms, and after 60 new rooms at once only 10 more a minute. (Without Redis,
 invite links to rooms that the server does not know do not count, because they have to work after a restart.) These
 numbers are at the top of `server/rooms.ts` and in `server/index.ts`.
+
+The page tells search engines and link previews that its address is `https://tabtitles.com`. If yours is another one, tell
+the build: `SITE_URL=https://example.org npm run build`, or `docker build --build-arg SITE_URL=https://example.org .`.
+Search engines never see rooms, because the part of a link after the `#` is not sent to any server.
 
 ### Keep the rooms when the server restarts
 
@@ -99,9 +105,9 @@ docker run -d -p 127.0.0.1:6379:6379 valkey/valkey valkey-server --save "" --app
 REDIS_URL=redis://localhost:6379 npm start    # in PowerShell: $env:REDIS_URL='redis://localhost:6379'; npm start
 ```
 
-- It holds room codes for at least 7 days after their last use, and the names and last 200 captions of a room for at
-  most 10 minutes after the last person has left. All of that is plain text for whoever has access to it. With the
-  options above it does not write anything to its disk.
+- It holds the ids of rooms for at least 7 days after their last use, and the last 200 captions of a room for at most 10
+  minutes after the last person has left. Captions, names and languages are encrypted there too. With the options above
+  it does not write anything to its disk.
 - If it does not answer, live captions go on without it.
 - It is a copy for restarts. It does not connect several servers.
 
@@ -109,7 +115,7 @@ REDIS_URL=redis://localhost:6379 npm start    # in PowerShell: $env:REDIS_URL='r
 
 ```
 speaker's browser                                                     server         everyone in the room
-microphone → voice detector → speech model → text ── WebSocket ──→ relay by room ──→ captions
+microphone → voice detector → speech model → text ── encrypted ──→ relay by room ──→ captions
              (WebAssembly)    (WebGPU and/or WebAssembly)
 ```
 
@@ -121,8 +127,25 @@ microphone → voice detector → speech model → text ── WebSocket ──�
    while they speak. (Only if the device is fast enough to know the text by then, and not in Japanese, Chinese and
    Thai, which are often written without a full stop.) After 8 s of speech, any short pause finishes the caption.
 4. The speaker's browser also translates the text into the other language of the room.
-5. The text goes to a small Node server, which passes it to the room and keeps the last 200 captions for people who
+5. The text is encrypted and goes to a small Node server, which passes it to the room and keeps the last 200 captions for people who
    join late. It deletes them ten minutes after the last person has left.
+
+### What the server knows
+
+The browser of whoever creates a room makes up its code, such as `k7mq-x2fp-9rtd-w4`. Invite links have it after the `#`,
+which browsers do not send to servers. From the code, each browser calculates two things: an id, which tells the server
+which room it is, and a key, which stays in the browser. (PBKDF2 with 600 000 rounds, then HKDF. The code cannot be
+calculated back from the id, and trying all codes is out of reach.) Captions, translations, names and the two languages
+are encrypted with that key (AES-GCM), also in the server's memory and in Redis.
+
+The server still sees the IP addresses, how many people are in a room, whose microphone is on, when captions are sent,
+and roughly how long they are.
+
+There is one limit, which all encrypted web apps share: the page itself comes from the server too. Somebody who controls
+the server could change the page so that it gives the key away. So this protects against anybody who reads the traffic,
+the memory or the cache of the server, and against a provider who only looks, but not against one who tampers with the
+page. If that matters to you, run your own server. And if a code becomes known later, whoever recorded the encrypted
+traffic can read it.
 
 ### Which model runs where
 
@@ -186,8 +209,8 @@ has the current state.
 - People can talk at the same time, as long as each has their own microphone. Every device captions only its own, and
   the captions grow independently, one below the other. If two people share a microphone and talk over each other,
   most of the words are wrong.
-- The code of a room is the only protection. Anyone who has it can join and read the recent captions. The server chooses
-  it, so two rooms never have the same one. There are 10^12 of them, so nobody finds a room by guessing.
+- The code of a room is the only protection. Anyone who has it can join and read the recent captions. There are about
+  10^20 of them, so nobody finds a room by guessing. If everyone loses it, nobody can open the room again.
 - This makes captions, not calls: people do not hear each other through it. If you use it next to a video call, wear
   headphones, or your microphone will caption the others as well. The same goes for several microphones in one room.
 - Captions contain mistakes, and translations add their own. Do not rely on them where a wrong word does harm. A cough
@@ -199,6 +222,7 @@ has the current state.
 |---|---|
 | `src/main.ts`, `src/transcript.ts`, `src/playback.ts` | The page |
 | `src/room-client.ts`, `shared/protocol.ts` | The connection to the server, and its messages |
+| `src/room-keys.ts` | Room codes, and the encryption |
 | `src/speech/captioner.ts` | Microphone in, captions out |
 | `src/speech/plans.ts`, `src/speech/crashes.ts` | Which model runs on which device |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |

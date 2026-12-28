@@ -1,7 +1,5 @@
 // Messages between the browser and the relay server: JSON text frames on one WebSocket at /ws.
-// Only text travels here. Audio never leaves the speaker's browser.
-
-import type { Pair } from './languages.ts';
+// Only text travels here, and the server cannot read it. Audio never leaves the speaker's browser.
 
 export type MicState = 'off' | 'loading' | 'listening' | 'speaking';
 
@@ -29,29 +27,51 @@ export interface Caption {
   translation?: string;
 }
 
-/** What the speaker's browser knows about a caption. The server adds the rest. */
+/** What the speaker's browser knows about a caption. The server and the room's key add the rest. */
 export type OwnCaption = Pick<Caption, 'id' | 'text' | 'final' | 'lang' | 'translation'>;
 
+// ---- What the server sees ----
+
+/** Encrypted by `src/room-keys.ts`, in base64. The server has no key for it. */
+export type Sealed = string;
+
+export type SealedPerson = Omit<Person, 'name'> & { name: Sealed };
+
+/** The content is a `CaptionContent`. Without one, the caption is empty. */
+export type SealedCaption = Pick<Caption, 'id' | 'speaker' | 'color' | 'final'> & { content?: Sealed };
+
+export type OwnSealedCaption = Omit<SealedCaption, 'speaker' | 'color'>;
+
+export type CaptionContent = Pick<Caption, 'name' | 'text' | 'lang' | 'translation'>;
+
+/** What each of them is sealed for. */
+export const PURPOSE = {
+  name: 'name',
+  languages: 'languages',
+  caption: (speaker: string, id: string) => `caption ${speaker} ${id}`,
+} as const;
+
+/** `room` is the id that browsers make from the code. They never send the code itself. */
 export type ClientMessage =
-  /** Opens a new room with these two languages. The answer says which code the server gave it. */
-  | { type: 'create'; languages: Pair }
+  /** Opens a new room with these two languages. */
+  | { type: 'create'; room: string; languages: Sealed }
   /** Asks about a room without joining it. */
   | { type: 'find'; room: string }
   /**
    * The two `languages` come from the invite link. They only count if the server knows nothing about the room, for
    * example because it was restarted.
    */
-  | { type: 'join'; room: string; name: string; token?: string; languages: Pair }
+  | { type: 'join'; room: string; name: Sealed; token?: string; languages: Sealed }
   | { type: 'mic'; mic: MicState }
-  | ({ type: 'caption' } & OwnCaption)
+  | ({ type: 'caption' } & OwnSealedCaption)
   | { type: 'pong' };
 
 export type ServerMessage =
   /** The answer to `create` and `find`. Nothing in it means that there is no such room. */
-  | { type: 'room'; found?: { code: string; languages: Pair } }
-  | { type: 'welcome'; you: string; token: string; languages: Pair; people: Person[]; captions: Caption[] }
-  | { type: 'people'; people: Person[] }
-  | { type: 'caption'; caption: Caption }
+  | { type: 'room'; found?: { languages: Sealed } }
+  | { type: 'welcome'; you: string; token: string; languages: Sealed; people: SealedPerson[]; captions: SealedCaption[] }
+  | { type: 'people'; people: SealedPerson[] }
+  | { type: 'caption'; caption: SealedCaption }
   | { type: 'ping' };
 
 /** WebSocket close codes. The browser reconnects by itself after any others. */
@@ -67,7 +87,11 @@ export const CLOSE = {
 export const LIMITS = {
   name: 40,
   text: 1000,
-  roomPattern: /^[a-z0-9-]{4,40}$/,
+  /** Of base64. Enough for two texts of that length in any script, and a name. */
+  content: 12_000,
+  /** The same for a name alone, or the two languages. */
+  label: 600,
+  roomPattern: /^[0-9a-f]{32}$/,
 } as const;
 
 /** Collapses control characters and whitespace, and cuts to `max` characters without splitting one. */

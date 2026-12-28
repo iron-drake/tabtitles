@@ -1,9 +1,17 @@
 // Room state: who is here, and the recent captions, which are forgotten soon after the last person leaves.
-// Knows nothing about WebSockets, so it can be tested without a network.
+// Knows nothing about WebSockets, so it can be tested without a network. Names, languages and texts are encrypted, and
+// only the browsers have the keys.
 
-import { createHash, randomBytes, randomInt } from 'node:crypto';
-import type { Pair } from '../shared/languages.ts';
-import { CLOSE, type Caption, type MicState, type OwnCaption, type Person, type ServerMessage } from '../shared/protocol.ts';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  CLOSE,
+  type MicState,
+  type OwnSealedCaption,
+  type Sealed,
+  type SealedCaption,
+  type SealedPerson,
+  type ServerMessage,
+} from '../shared/protocol.ts';
 
 /** Including empty ones. If there are more, the one that has been empty for the longest time has to go. */
 const MAX_ROOMS = 1000;
@@ -13,8 +21,8 @@ const NEW_ROOMS_AT_ONCE = 60;
 const MAX_PEOPLE = 30;
 /** Captions replayed to someone who joins late. */
 const HISTORY = 200;
-/** In all of them together, or a script could fill the memory. 200 ordinary ones are much shorter. */
-const HISTORY_CHARACTERS = 100_000;
+/** In all of them together, or a script could fill the memory. 200 ordinary ones are shorter. */
+const HISTORY_CHARACTERS = 200_000;
 /** A dropped connection may come back within this time without anyone seeing the person leave. */
 const RECONNECT_GRACE_MS = 8_000;
 /** How long an empty room keeps its captions, so that a page refresh does not lose them. */
@@ -26,17 +34,17 @@ const COPY_AGAIN_MS = 3 * 60_000;
 
 /** What a room needs to go on after a restart of the server. */
 export interface SavedRoom {
-  languages: Pair;
+  languages: Sealed;
   /** Finished ones. */
-  captions: Caption[];
+  captions: SealedCaption[];
 }
 
 /** Keeps a copy of the rooms outside of this process. Without one, they are gone after a restart. */
 export interface Store {
   /** Undefined if it has no such room. Rejects if it does not answer in time, which is not the same. */
-  load(code: string): Promise<SavedRoom | undefined>;
+  load(id: string): Promise<SavedRoom | undefined>;
   /** Has to delete the captions after so many milliseconds, unless they are saved again before that. */
-  save(code: string, room: SavedRoom, keepCaptionsMs: number): Promise<void>;
+  save(id: string, room: SavedRoom, keepCaptionsMs: number): Promise<void>;
 }
 
 export interface Connection {
@@ -44,17 +52,17 @@ export interface Connection {
   close(code: number): void;
 }
 
-export interface Member extends Person {
+export interface Member extends SealedPerson {
   token: string;
   connection: Connection | null;
   graceTimer?: NodeJS.Timeout;
 }
 
 /** As many of the last ones as a room keeps. */
-function newest(captions: Caption[]): Caption[] {
+function newest(captions: SealedCaption[]): SealedCaption[] {
   let characters = 0;
-  const tooMany = captions.findLastIndex(({ text, translation = '' }) => {
-    characters += text.length + translation.length;
+  const tooMany = captions.findLastIndex(({ content = '' }) => {
+    characters += content.length;
     return characters > HISTORY_CHARACTERS;
   });
   return captions.slice(Math.max(tooMany + 1, captions.length - HISTORY));
@@ -63,8 +71,8 @@ function newest(captions: Caption[]): Caption[] {
 export class Room {
   /** Everyone who is here, or lost the connection only a moment ago. */
   #members = new Map<string, Member>();
-  readonly languages: Pair;
-  #captions: Caption[];
+  readonly languages: Sealed;
+  #captions: SealedCaption[];
   /** Something has changed that has to outlive this process, or the last person has left. */
   #onChange: () => void;
   #forget: NodeJS.Timeout | undefined;
@@ -77,7 +85,7 @@ export class Room {
     this.#forgetSoon();
   }
 
-  get finished(): Caption[] {
+  get finished(): SealedCaption[] {
     return this.#captions.filter((caption) => caption.final);
   }
 
@@ -91,14 +99,14 @@ export class Room {
   }
 
   /** Puts captions in front that the store did not deliver when the room was opened. */
-  restore(earlier: Caption[]): void {
-    const key = ({ speaker, id }: Caption) => `${speaker}/${id}`;
+  restore(earlier: SealedCaption[]): void {
+    const key = ({ speaker, id }: SealedCaption) => `${speaker}/${id}`;
     const known = new Set(this.#captions.map(key));
     this.#captions = newest([...earlier.filter((caption) => !known.has(key(caption))), ...this.#captions]);
   }
 
   /** Returns null when the room is full. */
-  join(connection: Connection, name: string, token = randomBytes(24).toString('base64url')): Member | null {
+  join(connection: Connection, name: Sealed, token = randomBytes(24).toString('base64url')): Member | null {
     clearTimeout(this.#forget);
     // Derived from the token, so that whoever returns is the same person, also after a server restart.
     const id = createHash('sha256').update(token).digest('base64url').slice(0, 22);
@@ -150,17 +158,16 @@ export class Room {
     this.#broadcast({ type: 'people', people: this.people() });
   }
 
-  caption(member: Member, { id, text, final, lang, translation }: OwnCaption): void {
+  caption(member: Member, { id, content, final }: OwnSealedCaption): void {
     const index = this.#captions.findLastIndex((c) => c.speaker === member.id && c.id === id);
     const existing = this.#captions[index];
     // A final may replace a final: now with its translation, or because the sentence was cut short when
     // its speaker lost the connection, and they are back with the rest of it.
-    if (!final && (!text || existing?.final)) return;
+    if (!final && (!content || existing?.final)) return;
 
-    const { id: speaker, name, color } = member;
-    const caption: Caption = { id, speaker, name, color, text, final, lang, translation };
-    if (existing) this.#captions.splice(index, 1, ...(text ? [caption] : []));
-    else if (text) {
+    const caption: SealedCaption = { id, speaker: member.id, color: member.color, final, content };
+    if (existing) this.#captions.splice(index, 1, ...(content ? [caption] : []));
+    else if (content) {
       this.#settle(member); // a reload or a crash may have cut off the sentence before
       this.#captions.push(caption);
     }
@@ -169,7 +176,7 @@ export class Room {
     if (final) this.#onChange();
   }
 
-  people(): Person[] {
+  people(): SealedPerson[] {
     return [...this.#members.values()].map(({ id, name, color, mic }) => ({ id, name, color, mic }));
   }
 
@@ -212,7 +219,7 @@ export class Room {
 export class Rooms {
   #rooms = new Map<string, Room>();
   #store: Store | undefined;
-  /** The codes of those that have changed since they were last copied to the store. */
+  /** The ids of those that have changed since they were last copied to the store. */
   #changed = new Set<string>();
   /** Those that were opened while the store did not answer. It may know more about them. */
   #unsure = new Set<string>();
@@ -226,38 +233,35 @@ export class Rooms {
     setInterval(() => void this.copy(true), COPY_AGAIN_MS).unref();
   }
 
-  /** Opens a new room and returns its code, which no other room has. Returns null if there are too many. */
-  async create(languages: Pair): Promise<string | null> {
-    if (!this.#mayOpen()) return null;
-    for (;;) {
-      const code = newCode();
-      const taken = this.#rooms.has(code) || (await this.#store?.load(code).catch(() => undefined));
-      if (taken) continue;
-      const room = this.#open(code, { languages, captions: [] });
-      this.#hasChanged(code);
-      return room && code;
-    }
+  /** Opens a new room, unless there already is one with this id. Returns false if there are too many. */
+  async create(id: string, languages: Sealed): Promise<boolean> {
+    if (!this.#mayOpen()) return false;
+    const known = await this.find(id).catch(() => undefined);
+    if (known || this.#rooms.has(id)) return true;
+    const room = this.#open(id, { languages, captions: [] });
+    this.#hasChanged(id);
+    return !!room;
   }
 
   /** The languages of a room, or undefined if there is no such room. Rejects if the store does not answer. */
-  async find(code: string): Promise<Pair | undefined> {
-    return this.#rooms.get(code)?.languages ?? (await this.#store?.load(code))?.languages;
+  async find(id: string): Promise<Sealed | undefined> {
+    return this.#rooms.get(id)?.languages ?? (await this.#store?.load(id))?.languages;
   }
 
   /**
-   * The room with this code. If nobody knows it, it opens one with these languages, so that invite links go on working
+   * The room with this id. If nobody knows it, it opens one with these languages, so that invite links go on working
    * after a restart. Returns null when the server is full.
    */
-  async open(code: string, languages: Pair): Promise<Room | null> {
+  async open(id: string, languages: Sealed): Promise<Room | null> {
     let saved: SavedRoom | undefined;
     let isSure = true;
-    if (!this.#rooms.has(code)) saved = await this.#store?.load(code).catch(() => void (isSure = false));
-    const existing = this.#rooms.get(code); // someone else may have been faster
+    if (!this.#rooms.has(id)) saved = await this.#store?.load(id).catch(() => void (isSure = false));
+    const existing = this.#rooms.get(id); // someone else may have been faster
     if (existing) return existing;
-    if (!isSure) this.#unsure.add(code);
+    if (!isSure) this.#unsure.add(id);
     // Made up, or very old. Without a store, it can also be one from before a restart, and they all come back at once.
     else if (this.#store && !saved && !this.#mayOpen()) return null;
-    return this.#open(code, saved ?? { languages, captions: [] });
+    return this.#open(id, saved ?? { languages, captions: [] });
   }
 
   #mayOpen(): boolean {
@@ -270,59 +274,51 @@ export class Rooms {
     return true;
   }
 
-  #hasChanged(code: string): void {
-    if (this.#store) this.#changed.add(code);
+  #hasChanged(id: string): void {
+    if (this.#store) this.#changed.add(id);
   }
 
   /** Copies what has changed to the store, or everything. Never rejects. */
   async copy(everything = false): Promise<void> {
-    const codes = [...(everything ? this.#rooms.keys() : this.#changed)];
+    const ids = [...(everything ? this.#rooms.keys() : this.#changed)];
     this.#changed.clear();
     await Promise.all(
-      codes.map(async (code) => {
-        const room = this.#rooms.get(code);
-        if (!room || !this.#store) return void this.#unsure.delete(code);
+      ids.map(async (id) => {
+        const room = this.#rooms.get(id);
+        if (!room || !this.#store) return void this.#unsure.delete(id);
         try {
-          if (this.#unsure.has(code)) {
-            room.restore((await this.#store.load(code))?.captions ?? []); // or they would be overwritten
-            this.#unsure.delete(code);
+          if (this.#unsure.has(id)) {
+            room.restore((await this.#store.load(id))?.captions ?? []); // or they would be overwritten
+            this.#unsure.delete(id);
           }
-          await this.#store.save(code, { languages: room.languages, captions: room.finished }, room.keepCaptionsMs);
+          await this.#store.save(id, { languages: room.languages, captions: room.finished }, room.keepCaptionsMs);
         } catch {
-          this.#changed.add(code); // the next time
+          this.#changed.add(id); // the next time
         }
       }),
     );
   }
 
-  #open(code: string, saved: SavedRoom): Room | null {
+  #open(id: string, saved: SavedRoom): Room | null {
     if (this.#rooms.size >= MAX_ROOMS && !this.#forgetEmptyRoom()) return null;
     const room = new Room(saved, () => {
-      this.#hasChanged(code);
+      this.#hasChanged(id);
       if (!room.empty) return;
       // To the end of the map, so that the first empty room in it is always the longest empty.
-      this.#rooms.delete(code);
-      this.#rooms.set(code, room);
+      this.#rooms.delete(id);
+      this.#rooms.set(id, room);
     });
-    this.#rooms.set(code, room);
+    this.#rooms.set(id, room);
     return room;
   }
 
   /** Makes space for a new room. Returns false when there are people in all of them. */
   #forgetEmptyRoom(): boolean {
-    for (const [code, room] of this.#rooms) {
+    for (const [id, room] of this.#rooms) {
       if (!room.empty) continue;
       room.forget();
-      return this.#rooms.delete(code);
+      return this.#rooms.delete(id);
     }
     return false;
   }
-}
-
-/**
- * Digits, because everybody can say, hear and type them, also on a Japanese keyboard. There are so many codes that
- * nobody finds a room by guessing.
- */
-function newCode(): string {
-  return Array.from({ length: 3 }, () => String(randomInt(10_000)).padStart(4, '0')).join('-');
 }

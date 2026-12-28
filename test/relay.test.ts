@@ -1,6 +1,8 @@
-// The relay end to end: a real HTTP server and real WebSocket clients on localhost.
+// The relay end to end: a real HTTP server and real WebSocket clients on localhost. It cannot read what it passes on, so
+// for these tests, base64 without any encryption does. room-client.test.ts has the real thing.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -8,8 +10,7 @@ import { after, before, test } from 'node:test';
 import { WebSocket, type WebSocketServer } from 'ws';
 import { attachRelay } from '../server/relay.ts';
 import { KEEP_CAPTIONS_MS, Rooms, type Connection, type Room, type SavedRoom, type Store } from '../server/rooms.ts';
-import type { Pair } from '../shared/languages.ts';
-import { CLOSE, type ClientMessage, type ServerMessage } from '../shared/protocol.ts';
+import { CLOSE, LIMITS, type ClientMessage, type SealedCaption, type ServerMessage } from '../shared/protocol.ts';
 
 let server: Server;
 let relay: WebSocketServer;
@@ -27,7 +28,13 @@ after(() => {
   server.close();
 });
 
-const PAIR: Pair = ['en', 'ja'];
+const PAIR = 'EnglishAndJapanese';
+const OTHER = 'GermanAndFrench';
+
+/** A valid room id for each name. */
+const idOf = (room: string) => createHash('sha256').update(room).digest('hex').slice(0, 32);
+const seal = (text: string) => Buffer.from(text).toString('base64');
+const textOf = ({ content }: SealedCaption) => content && Buffer.from(content, 'base64').toString();
 
 type Of<T extends ServerMessage['type']> = Extract<ServerMessage, { type: T }>;
 
@@ -67,11 +74,11 @@ async function join(
 ): Promise<{ client: Client; welcome: Of<'welcome'> }> {
   const client = new Client();
   await once(client.socket, 'open');
-  client.send({ type: 'join', room, name, token, languages });
+  client.send({ type: 'join', room: idOf(room), name, token, languages });
   return { client, welcome: await client.next('welcome') };
 }
 
-const say = (id: string, text: string, final: boolean) => ({ type: 'caption', id, text, final, lang: 'en' }) as const;
+const say = (id: string, text: string, final: boolean) => ({ type: 'caption', id, content: text ? seal(text) : undefined, final }) as const;
 
 test('captions reach everyone in the room, attributed by the server', async () => {
   const ann = await join('room-one', 'Ann');
@@ -80,53 +87,51 @@ test('captions reach everyone in the room, attributed by the server', async () =
   ben.client.send({ type: 'mic', mic: 'speaking' });
   assert.deepEqual((await ann.client.next('people')).people.map((p) => p.mic), ['off', 'speaking']);
 
-  // A forged speaker or name in the message must not matter.
-  ann.client.send({ ...say('u1', 'hello there', false), speaker: ben.welcome.you, name: 'Ben' });
+  // A forged speaker in the message must not matter.
+  ann.client.send({ ...say('u1', 'hello there', false), speaker: ben.welcome.you });
   for (const { client } of [ann, ben]) {
     const { caption } = await client.next('caption');
     assert.equal(caption.speaker, ann.welcome.you);
-    assert.equal(caption.name, 'Ann');
-    assert.equal(caption.text, 'hello there');
+    assert.equal(textOf(caption), 'hello there');
     assert.equal(caption.final, false);
   }
 });
 
-test('translations follow their captions, also for those who join later', async () => {
+test('a finished caption can be replaced, which adds its translation, also for those who join later', async () => {
   const ann = await join('room-two', 'Ann');
   const ben = await join('room-two', 'Ben');
   ann.client.send(say('u1', 'Good morning.', true));
-  assert.equal((await ben.client.next('caption')).caption.translation, undefined);
-  ann.client.send({ ...say('u1', 'Good morning.', true), translation: ' おはよう\nございます。 ' });
-  assert.equal((await ben.client.next('caption')).caption.translation, 'おはよう ございます。');
+  assert.equal(textOf((await ben.client.next('caption')).caption), 'Good morning.');
+  ann.client.send(say('u1', 'Good morning. おはようございます。', true));
+  assert.equal(textOf((await ben.client.next('caption')).caption), 'Good morning. おはようございます。');
   const dan = await join('room-two', 'Dan');
-  assert.deepEqual(dan.welcome.captions.map((c) => [c.text, c.translation]), [['Good morning.', 'おはよう ございます。']]);
+  assert.deepEqual(dan.welcome.captions.map(textOf), ['Good morning. おはようございます。']);
 });
 
 test('a room keeps the languages that it was created with, whatever the links of the others say', async () => {
   const rooms = new Rooms();
-  const code = (await rooms.create(['en', 'ja']))!;
-  assert.deepEqual((await rooms.open(code, ['de', 'fr']))!.languages, ['en', 'ja']);
+  assert.ok(await rooms.create('new', PAIR));
+  assert.ok(await rooms.create('new', OTHER));
+  assert.equal((await rooms.open('new', OTHER))!.languages, PAIR);
 
   // Nobody knows this one any more, so the first link decides.
-  const ann = await join('room-gone', 'Ann', undefined, ['ja', 'ko']);
-  const ben = await join('room-gone', 'Ben', undefined, ['en', 'ja']);
-  for (const { welcome } of [ann, ben]) assert.deepEqual(welcome.languages, ['ja', 'ko']);
+  const ann = await join('room-gone', 'Ann', undefined, OTHER);
+  const ben = await join('room-gone', 'Ben', undefined, PAIR);
+  for (const { welcome } of [ann, ben]) assert.equal(welcome.languages, OTHER);
 });
 
-test('the server hands out codes that people can say and type, and knows them before anyone has joined', async () => {
+test('the server knows a room before anyone has joined', async () => {
   const answer = async (question: ClientMessage) => {
     const client = new Client();
     await once(client.socket, 'open');
     client.send(question);
     return (await client.next('room')).found;
   };
-  const { code, languages } = (await answer({ type: 'create', languages: PAIR }))!;
-  assert.match(code, /^\d{4}-\d{4}-\d{4}$/);
-  assert.deepEqual(languages, PAIR);
-  assert.deepEqual(await answer({ type: 'find', room: code }), { code, languages });
-  assert.equal(await answer({ type: 'find', room: '0000-0000-000x' }), undefined);
-  assert.deepEqual((await join(code, 'Ann', undefined, ['de', 'fr'])).welcome.languages, PAIR);
-  assert.notEqual((await answer({ type: 'create', languages: PAIR }))!.code, code);
+  const room = idOf('room-new');
+  assert.equal(await answer({ type: 'find', room }), undefined);
+  assert.deepEqual(await answer({ type: 'create', room, languages: PAIR }), { languages: PAIR });
+  assert.deepEqual(await answer({ type: 'find', room }), { languages: PAIR });
+  assert.equal((await join('room-new', 'Ann', undefined, OTHER)).welcome.languages, PAIR);
 });
 
 test('rooms do not hear each other', async () => {
@@ -135,7 +140,7 @@ test('rooms do not hear each other', async () => {
   a.client.send(say('u1', 'secret', true));
   await a.client.next('caption');
   b.client.send(say('u1', 'mine', true));
-  assert.equal((await b.client.next('caption')).caption.text, 'mine');
+  assert.equal(textOf((await b.client.next('caption')).caption), 'mine');
 });
 
 test('late joiners get earlier captions, with interim text replaced and empty finals removed', async () => {
@@ -147,7 +152,7 @@ test('late joiners get earlier captions, with interim text replaced and empty fi
   ann.client.send(say('u3', 'still talk', false));
   for (let i = 0; i < 5; i++) await ann.client.next('caption');
   const { welcome } = await join('room-late', 'Ben');
-  assert.deepEqual(welcome.captions.map((c) => [c.text, c.final]), [['hello world', true], ['still talk', false]]);
+  assert.deepEqual(welcome.captions.map((c) => [textOf(c), c.final]), [['hello world', true], ['still talk', false]]);
 });
 
 test('a dropped connection resumes the same identity without looking like a second person', async () => {
@@ -166,7 +171,7 @@ test('a dropped connection resumes the same identity without looking like a seco
   await back.client.next('caption');
   await back.client.next('caption');
   const { welcome } = await join('room-drop', 'Cat');
-  assert.deepEqual(welcome.captions.map((c) => c.text), ['hello']);
+  assert.deepEqual(welcome.captions.map(textOf), ['hello']);
 });
 
 test('leaving on purpose removes the person at once and settles their unfinished caption', async () => {
@@ -185,8 +190,8 @@ test('leaving on purpose removes the person at once and settles their unfinished
   back.client.send(say('u1', 'I was about to say this', true));
   back.client.send(say('u1', 'late interim', false));
   back.client.send(say('u2', 'next', true));
-  assert.equal((await ben.client.next('caption')).caption.text, 'I was about to say this');
-  assert.equal((await ben.client.next('caption')).caption.text, 'next');
+  assert.equal(textOf((await ben.client.next('caption')).caption), 'I was about to say this');
+  assert.equal(textOf((await ben.client.next('caption')).caption), 'next');
 });
 
 test('joining twice with one token closes the older connection with a code that means "do not retry"', async () => {
@@ -198,17 +203,22 @@ test('joining twice with one token closes the older connection with a code that 
 });
 
 test('bad input closes the connection and leaves the server running', async () => {
+  const room = idOf('room-odd');
   const bad: (string | object)[] = [
     'not json',
     'null',
     '[]',
     { type: 'join', room: 'x', name: 'A', languages: PAIR },
     { type: 'join', room: '../../etc', name: 'A', languages: PAIR },
-    { type: 'join', room: 'room-odd', name: 'A' },
-    ...[[], ['en'], ['en', 'en'], ['en', 'ja', 'de'], ['en', 'xx'], 'en,ja', 7].flatMap((languages) => [
-      { type: 'join', room: 'room-odd', name: 'A', languages },
-      { type: 'create', languages },
+    { type: 'find', room: '4829-3710-5620' }, // from a page before the encryption, which must not go on
+    { type: 'join', room, name: 'A' },
+    { type: 'join', room, languages: PAIR },
+    { type: 'join', room, name: 'Not encrypted', languages: PAIR },
+    ...['', 'en,ja', ['en', 'ja'], 7, 'x'.repeat(LIMITS.label + 1)].flatMap((languages) => [
+      { type: 'join', room, name: 'A', languages },
+      { type: 'create', room, languages },
     ]),
+    ...['Not encrypted.', '', 7, null, 'x'.repeat(LIMITS.content + 1)].map((content) => ({ type: 'caption', id: 'u1', content })),
     { type: 'nonsense' },
   ];
   for (const message of bad) {
@@ -229,20 +239,11 @@ test('bad input closes the connection and leaves the server running', async () =
   await join('room-still-up', 'OK');
 });
 
-test('names and text are cleaned and shortened', async () => {
-  const { client, welcome } = await join('room-clean', '  A\n\u0000B\t ');
-  assert.equal(welcome.people[0]?.name, 'A B');
-  client.send(say('u1', '😀'.repeat(1500), true));
-  const { caption } = await client.next('caption');
-  assert.equal([...caption.text].length, 1000);
-  assert.ok(caption.text.isWellFormed());
-});
-
 test('a full room turns the next person away', async () => {
   for (let i = 0; i < 30; i++) await join('room-full', `P${i}`);
   const late = new Client();
   await once(late.socket, 'open');
-  late.send({ type: 'join', room: 'room-full', name: 'Late', languages: PAIR });
+  late.send({ type: 'join', room: idOf('room-full'), name: 'Late', languages: PAIR });
   assert.equal(await late.closeCode(), CLOSE.ROOM_FULL);
 });
 
@@ -250,13 +251,13 @@ test('a full room turns the next person away', async () => {
 
 const connection = { send() {}, close() {} };
 
-const openRoom = async (rooms = new Rooms(), code = 'room') => (await rooms.open(code, PAIR))!;
+const openRoom = async (rooms = new Rooms(), id = 'room') => (await rooms.open(id, PAIR))!;
 
 /** What someone who joins now gets to see. */
 function history(room: Room): [text: string, final: boolean][] {
   let captions: [string, boolean][] = [];
   const send = (message: ServerMessage) => {
-    if (message.type === 'welcome') captions = message.captions.map((c) => [c.text, c.final]);
+    if (message.type === 'welcome') captions = message.captions.map((c) => [textOf(c)!, c.final]);
   };
   room.join({ ...connection, send }, 'Late');
   return captions;
@@ -294,9 +295,9 @@ test('a room keeps its last captions, but not a flood of long ones', async () =>
   assert.equal(history(room).length, 200);
   assert.deepEqual(history(room)[0], ['sentence 51', true]);
 
-  const long = '😀'.repeat(1000);
-  for (let i = 1; i <= 100; i++) room.caption(ann, { ...say(`b${i}`, long, true), translation: long });
-  assert.equal(history(room).length, 25, '4000 characters each');
+  const long = 'x'.repeat(6000);
+  for (let i = 1; i <= 100; i++) room.caption(ann, say(`b${i}`, long, true));
+  assert.equal(history(room).length, 25, '8000 characters each');
   room.caption(ann, say('c', 'And this', false));
   assert.deepEqual(history(room).at(-1), ['And this', false]);
 });
@@ -312,28 +313,29 @@ test('abandoned rooms never keep a new one from opening', async () => {
   }
   assert.deepEqual(history(busy), [['still here', true]]);
   assert.equal(await rooms.find('visit-0'), undefined, 'forgotten, because so many came later');
-  assert.deepEqual(await rooms.find('visit-2999'), PAIR);
+  assert.equal(await rooms.find('visit-2999'), PAIR);
 
   // Rooms with people in them do count.
   let opened = 0;
   for (let room; opened < 3000 && (room = await rooms.open(`busy-${opened}`, PAIR)); opened++) room.join(connection, 'A');
   assert.equal(opened, 999);
-  assert.equal(await rooms.create(PAIR), null);
+  assert.equal(await rooms.create('one-more', PAIR), false);
 });
 
 test('the captions of an empty room are forgotten after a while, but not the room itself', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const rooms = new Rooms();
-  const code = (await rooms.create(PAIR))!;
+  const id = 'a-room';
+  await rooms.create(id, PAIR);
   /** Somebody looks in and leaves again. Returns the captions that they saw. */
   const visit = async (): Promise<string[]> => {
     let seen: string[] = [];
-    const ben: Connection = { send: (m) => void (m.type === 'welcome' && (seen = m.captions.map((c) => c.text))), close() {} };
-    const room = (await rooms.open(code, ['de', 'fr']))!; // which only counts if it is not known any more
+    const ben: Connection = { send: (m) => void (m.type === 'welcome' && (seen = m.captions.map((c) => textOf(c)!))), close() {} };
+    const room = (await rooms.open(id, OTHER))!; // which only counts if it is not known any more
     room.leave(room.join(ben, 'Ben')!, ben, true);
     return seen;
   };
-  const room = await openRoom(rooms, code);
+  const room = await openRoom(rooms, id);
   const ann = room.join(connection, 'Ann')!;
   room.caption(ann, say('u1', 'secret', true));
   t.mock.timers.tick(KEEP_CAPTIONS_MS * 3);
@@ -343,7 +345,7 @@ test('the captions of an empty room are forgotten after a while, but not the roo
   assert.deepEqual(await visit(), ['secret'], 'which starts the time again');
   t.mock.timers.tick(KEEP_CAPTIONS_MS);
   assert.deepEqual(await visit(), []);
-  assert.deepEqual(await rooms.find(code), PAIR);
+  assert.deepEqual(await rooms.find(id), PAIR);
 });
 
 /** A store that can be told not to answer. */
@@ -351,8 +353,8 @@ function fakeStore() {
   const saved = new Map<string, SavedRoom>();
   const state = { saved, answers: true };
   const store: Store = {
-    load: async (code) => (state.answers ? structuredClone(saved.get(code)) : Promise.reject(new Error('no answer'))),
-    save: async (code, room) => void (state.answers ? saved.set(code, structuredClone(room)) : assert.fail('no answer')),
+    load: async (id) => (state.answers ? structuredClone(saved.get(id)) : Promise.reject(new Error('no answer'))),
+    save: async (id, room) => void (state.answers ? saved.set(id, structuredClone(room)) : assert.fail('no answer')),
   };
   return { ...state, store, silence: (on: boolean) => (state.answers = !on) };
 }
@@ -360,78 +362,81 @@ function fakeStore() {
 test('with a store, rooms go on after a restart of the server', async () => {
   const { store } = fakeStore();
   const before = new Rooms(store);
-  const code = (await before.create(PAIR))!;
-  const room = await openRoom(before, code);
+  const id = 'a-room';
+  await before.create(id, PAIR);
+  const room = await openRoom(before, id);
   room.join(connection, 'Ann');
   const ben = room.join(connection, 'Ben')!;
   room.caption(ben, say('u1', 'Good morning.', true));
-  room.caption(ben, { ...say('u1', 'Good morning.', true), translation: 'おはようございます。' });
+  room.caption(ben, say('u1', 'Good morning. おはようございます。', true));
   room.caption(ben, say('u2', 'I was about', false));
   await before.copy();
 
   const after = new Rooms(store);
-  assert.deepEqual(await after.find(code), PAIR);
-  assert.equal(await after.find('0000-0000-0000'), undefined);
-  const [one, two] = await Promise.all([after.open(code, ['de', 'fr']), openRoom(after, code)]); // at the same moment
+  assert.deepEqual(await after.find(id), PAIR);
+  assert.equal(await after.find('another'), undefined);
+  const [one, two] = await Promise.all([after.open(id, OTHER), openRoom(after, id)]); // at the same moment
   assert.equal(one, two);
   assert.deepEqual(one!.languages, PAIR);
   const back = one!.join(connection, 'Ben', ben.token)!;
   assert.equal(back.color, 1, 'the same as in his earlier captions, although Ann is not back yet');
-  assert.deepEqual(one!.finished.map((c) => [c.text, c.translation]), [['Good morning.', 'おはようございます。']]);
+  assert.deepEqual(one!.finished.map(textOf), ['Good morning. おはようございます。']);
 });
 
 test('a store that does not answer is not mistaken for one without the room, and gets its history back', async () => {
   const { saved, store, silence } = fakeStore();
   const before = new Rooms(store);
-  const code = (await before.create(PAIR))!;
-  const ann = (await openRoom(before, code)).join(connection, 'Ann')!;
-  (await openRoom(before, code)).caption(ann, say('u1', 'before the restart', true));
+  const id = 'a-room';
+  await before.create(id, PAIR);
+  const ann = (await openRoom(before, id)).join(connection, 'Ann')!;
+  (await openRoom(before, id)).caption(ann, say('u1', 'before the restart', true));
   await before.copy();
 
   silence(true);
   const after = new Rooms(store);
-  await assert.rejects(after.find(code));
-  const room = await openRoom(after, code); // the captions go on
+  await assert.rejects(after.find(id));
+  const room = await openRoom(after, id); // the captions go on
   room.caption(room.join(connection, 'Ann', ann.token)!, say('v1', 'after it', true));
   await after.copy();
-  assert.equal(saved.get(code)!.captions.length, 1);
+  assert.equal(saved.get(id)!.captions.length, 1);
   silence(false);
   await after.copy();
-  assert.deepEqual(saved.get(code)!.captions.map((c) => c.text), ['before the restart', 'after it']);
-  assert.deepEqual(room.finished.map((c) => c.text), ['before the restart', 'after it']);
+  assert.deepEqual(saved.get(id)!.captions.map(textOf), ['before the restart', 'after it']);
+  assert.deepEqual(room.finished.map(textOf), ['before the restart', 'after it']);
 });
 
 test('nobody can fill the store with rooms, nor create too many', async (t) => {
   let now = 0;
   t.mock.method(performance, 'now', () => now);
   const rooms = new Rooms();
+  let i = 0;
   const count = async (open: () => Promise<unknown>) => {
     let opened = 0;
     while (opened < 1000 && (await open())) opened++;
     return opened;
   };
-  assert.equal(await count(() => rooms.create(PAIR)), 60);
+  assert.equal(await count(() => rooms.create(`new-${i++}`, PAIR)), 60);
   now += 6500;
-  assert.equal(await count(() => rooms.create(PAIR)), 1, 'ten a minute');
+  assert.equal(await count(() => rooms.create(`new-${i++}`, PAIR)), 1, 'ten a minute');
 
   // Codes that somebody made up. With a store, the server can tell.
   const withStore = new Rooms(fakeStore().store);
-  const real = (await withStore.create(PAIR))!;
-  let i = 0;
+  await withStore.create('real', PAIR);
   assert.equal(await count(() => withStore.open(`made-up-${i++}`, PAIR)), 59);
-  assert.ok(await withStore.open(real, PAIR));
+  assert.ok(await withStore.open('real', PAIR));
 });
 
 test('a store that was restarted gets all rooms again, also those that nobody uses', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { saved, store } = fakeStore();
   const rooms = new Rooms(store);
-  const code = (await rooms.create(PAIR))!;
+  const id = 'a-room';
+  await rooms.create(id, PAIR);
   await rooms.copy();
   saved.clear();
   t.mock.timers.tick(3 * 60_000);
   await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.deepEqual(saved.get(code)?.languages, PAIR);
+  assert.deepEqual(saved.get(id)?.languages, PAIR);
 });
 
 test('a slow or broken store does not leave anybody behind in a room, nor take the server with it', async (t) => {
@@ -452,19 +457,19 @@ test('a slow or broken store does not leave anybody behind in a room, nor take t
     return socket;
   };
 
-  const impatient = await say({ type: 'join', room: 'slow-room', name: 'Ben', languages: PAIR });
+  const impatient = await say({ type: 'join', room: idOf('slow-room'), name: 'Ben', languages: PAIR });
   impatient.close(1000);
   await once(impatient, 'close');
   while (sockets.clients.size) await new Promise((resolve) => setTimeout(resolve, 5));
   waiting.at(-1)!.answer();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual((await openRoom(rooms, 'slow-room')).people(), []);
+  assert.deepEqual((await openRoom(rooms, idOf('slow-room'))).people(), []);
 
   t.mock.method(console, 'error', () => {});
-  const curious = await say({ type: 'find', room: 'some-room' });
+  const curious = await say({ type: 'find', room: idOf('some-room') });
   waiting.at(-1)!.fail();
   assert.equal((await once(curious, 'close'))[0], 1011);
-  const next = await say({ type: 'join', room: 'other-room', name: 'Cat', languages: PAIR });
+  const next = await say({ type: 'join', room: idOf('other-room'), name: 'Cat', languages: PAIR });
   waiting.at(-1)!.answer();
   assert.equal(JSON.parse(String((await once(next, 'message'))[0])).type, 'welcome');
   next.close();

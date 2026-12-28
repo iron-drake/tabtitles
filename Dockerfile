@@ -3,7 +3,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY . .
-RUN npm run build
+# The public address, for search engines and link previews, if it is another one
+ARG SITE_URL=https://tabtitles.com
+RUN SITE_URL=$SITE_URL npm run build
 
 FROM node:26-slim
 ENV NODE_ENV=production
