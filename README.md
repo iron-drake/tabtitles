@@ -214,17 +214,27 @@ On the page where you join, you can list names, products and jargon that you wil
 
 ```
 Kubernetes
-Tabtitles = tab titles
-Webhook = ウェブフック
+Tabtitles
+CS2
 ```
 
-TinyASR then expects them, and finds clearly more of them: in recordings of English business calls 77 % instead of 42 %,
-in Japanese news 92 % instead of 58 %. ([How this was measured](https://github.com/iron-drake/tinyasr-webgpu-encoder#terms).)
-What follows an equals sign is what the captions had instead. In Japanese, English terms need how they sound there,
-because TinyASR writes them in katakana. A list should only have what will probably be said: with 40 names that nobody
-mentions, a wrong one appears about every two minutes.
+Both models then find clearly more of them. In recordings that were not used to choose the settings:
 
-Cohere's model does not listen for terms yet. But its captions, too, get the spelling from the list.
+| | Cohere, without a list | with it | TinyASR, without a list | with it |
+|---|---|---|---|---|
+| Names and terms in English business calls | 59 % | 82 % | 42 % | 77 % |
+| Japanese news | 74 % | 94 % | 58 % | 92 % |
+| English terms of Japanese developers | 35 % | 88 % | 23 % | 77 % |
+
+TinyASR listens for the terms while it writes. Cohere's model cannot be told what to expect, so the app takes a second look
+at what it has written (`src/speech/second-look.ts`). If some words sound like a term, or if the model would almost have
+written the term by itself, it is asked how likely it finds the sentence with the term. So "Hefty Pay" becomes "HepsiPay", but
+only if that fits what was said. In Japanese, both models often write English terms in katakana. The app turns them back if
+they sound like a term: ウェブフック becomes "Webhook".
+
+A list should only have what will probably be said. With 40 names that nobody mentions, a wrong one appeared once in 48
+minutes of calls with Cohere's model, and with TinyASR about every two minutes. Ordinary words that sound like a term can
+also turn into it, such as データ into "Dota".
 
 The list stays in your browser. It is only for what you say yourself, so everybody has their own.
 
@@ -273,6 +283,7 @@ has the current state.
 | `src/room-keys.ts` | Room codes, and the encryption |
 | `src/speech/captioner.ts` | Microphone in, captions out |
 | `src/speech/plans.ts`, `src/speech/crashes.ts` | Which model runs on which device |
+| `src/speech/second-look.ts`, `src/speech/sounds.ts` | Finds the terms that a model has misheard |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
 | `src/translate/` | The translators: the browser's own, and Firefox's |

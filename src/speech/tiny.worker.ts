@@ -7,6 +7,7 @@ import { discard, forget, loadOnce, type News } from '../steady-fetch.ts';
 import { cleanText } from './clean-text.ts';
 import type { Plan } from './plans.ts';
 import { fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
+import { fromKatakana } from './sounds.ts';
 import fastEngine from './tinyasr-relaxed.wasm?url';
 import plainEngine from './tinyasr.wasm?url';
 import { Engine, type Exports, type Speech } from './tinyasr/engine.ts';
@@ -165,16 +166,17 @@ async function transcribe(audio: Float32Array, pair: Pair, { before, draft, term
   const { list, ordinary } = expect(terms);
 
   const features = speech.features(audio);
-  const heard =
+  const states =
     features.length < SHORTEST ? new Float32Array()
     : gpu ? (await gpu.encode(features, numbers.get(language)!)).values
     : speech.encode(language);
-  const { text: written, sureness } = speech.decode(heard, language, EAGER[language] ?? USUALLY_EAGER, draft);
+  const { text: written, sureness } = speech.decode(states, language, EAGER[language] ?? USUALLY_EAGER, draft);
   const quotes = QUOTES[language] ?? '«»';
   const text = cleanText(written.replace(/[«»]/g, (mark) => quotes['«»'.indexOf(mark)]!));
   const invented = language === 'ja' && sureness < SURE_OF_JAPANESE;
+  const heard = language === 'ja' ? fromKatakana(text, list.map(({ written }) => written)) : text;
   return {
-    text: invented ? '' : rewrite(text, list, language, ordinary.get(language)).map(({ text }) => text).join(''),
+    text: invented ? '' : rewrite(heard, list, language, ordinary.get(language)).map(({ text }) => text).join(''),
     heard: { language, clear: Math.abs(lead) > CLEAR },
   };
 }

@@ -203,15 +203,6 @@ function whyNoGpu(plan: Plan): string {
   return !wish().gpu && better!.usesGpu && !plan.usesGpu ? ' You have turned the GPU off.' : '';
 }
 
-/** Only TinyASR listens for them. For all models, they are written as in the list. */
-function termsHint({ name, packs }: Plan): string {
-  const example = pair.includes('ja') ? 'Webhook = ウェブフック' : 'Tabtitles = tab titles';
-  return (
-    'Names, products, jargon: one per line. If the captions have something else for one, add that after an equals sign: ' +
-    `${example}. ${packs ? 'Only list what you will probably say.' : `${name} does not listen for them yet, but spells them as you do.`}`
-  );
-}
-
 function describeModel(): void {
   for (const [i, model] of MODELS.entries()) {
     const { name, languages = LANGUAGES, megabytes } = planOf(model === 'cohere' ? 'nanoCpu' : 'tiny', pair);
@@ -227,7 +218,6 @@ function describeModel(): void {
   if (plan.model !== wish().model) hint += whyNotBest(plan);
   hint += whyNoGpu(plan);
   $('model-hint').textContent = hint;
-  $('terms-hint').textContent = termsHint(plan);
 }
 
 // ---- Which page ----
