@@ -1,0 +1,77 @@
+# Tests every change. When main changes, it also builds the Docker image and updates https://tabtitles.com.
+#
+# The server gives the key in DROPLET_SSH_KEY only one right, which is to run its deploy.sh. That downloads the image.
+
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # the button "Run workflow"
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/iron-drake/tabtitles:main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26 # as in the Dockerfile
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+
+  image:
+    needs: test
+    if: github.repository == 'iron-drake/tabtitles' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    concurrency: image # one after the other, or an older one could finish last
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The label connects the image to this repository.
+      - run: docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --tag "$IMAGE" .
+      - run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker push "$IMAGE"
+
+  deploy:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    concurrency: deploy
+    steps:
+      - name: Update the server
+        env:
+          KEY: ${{ secrets.DROPLET_SSH_KEY }}
+          # What the server has to prove that it is the right one. It is public.
+          HOST: tabtitles.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHeTzvGXVKx4SRujo+gJejSJP/G8jVAlGIGgM5wW2O4H
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::The secret DROPLET_SSH_KEY is missing."; exit 1; fi
+          umask 077
+          echo "$KEY" > key
+          echo "$HOST" > known_hosts
+          ssh -T -i key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=known_hosts \
+            -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 root@tabtitles.com
+      - name: Compare the site with the image
+        run: |
+          docker run --rm "$IMAGE" cat dist/index.html > expected.html
+          curl --fail --silent --show-error --retry 5 --retry-all-errors https://tabtitles.com/ > live.html
+          cmp expected.html live.html && echo "The new version is live."
