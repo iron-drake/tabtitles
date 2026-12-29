@@ -9,12 +9,11 @@ import { DecodeQueue, type DecodeJob } from './decode-queue.ts';
 import {
   describeSlowness,
   onDevice,
-  planOf,
   plansFor,
   rememberSpeed,
   thisDevice,
-  type ModelChoice,
   type Plan,
+  type Wish,
 } from './plans.ts';
 import { Recognizer, type LoadingNews } from './recognizer.ts';
 import { SAMPLE_RATE, type MidSentence, type SegmentEvent } from './segmenter.ts';
@@ -52,7 +51,7 @@ export interface CaptionerEvents {
 export interface StartOptions {
   /** They may switch between these two at any time. */
   pair: Pair;
-  choice: ModelChoice;
+  wish: Wish;
   /**
    * Called repeatedly for one `id` as the text improves. An empty final means nothing was said. `at` is when it began.
    * May still be called after `stop()`, for the last words before it.
@@ -145,6 +144,8 @@ export class Captioner {
   #avoid = new Map<Plan, string>();
   /** Those that could not be downloaded this time. */
   #missing = new Map<Plan, string>();
+  /** It was in use until something happened to it, for example to the GPU. */
+  #stopped: Plan | undefined;
   /** Those of the models that would have been better than the one in use. */
   #problem = '';
   #microphone = '';
@@ -157,8 +158,9 @@ export class Captioner {
   /** Call from a click: browsers only allow audio to start that way. */
   async start(options: StartOptions): Promise<void> {
     this.#endSession(); // without cancelling a download, because the next session may need the same model
-    if (options.choice !== 'auto') this.#avoid.delete(planOf(options.choice, options.pair)); // picked on purpose, so try again
+    for (const plan of this.#avoid.keys()) if (plan.model === options.wish.model) this.#avoid.delete(plan); // picked on purpose
     this.#missing.clear();
+    this.#stopped = undefined;
     const abort = new AbortController();
     const { signal } = abort;
     const context = new AudioContext({ sampleRate: SAMPLE_RATE }); // the browser converts the microphone's rate
@@ -334,19 +336,23 @@ export class Captioner {
     const { plan } = recognizer;
     if (this.#loaded !== recognizer) return;
     this.#loaded = null;
+    this.#stopped = plan;
     // Anything can go wrong once, such as a laptop waking from sleep.
     if (this.#crashedOnce.has(plan)) this.#avoid.set(plan, `${onDevice(plan)} stopped working twice.`);
     this.#crashedOnce.add(plan);
   }
 
   /** The first model in the list that works here at a usable speed. */
-  async #bestModel({ pair, choice, abort: { signal } }: Session): Promise<Recognizer> {
-    const plans = plansFor(pair, choice, await thisDevice());
+  async #bestModel({ pair, wish, abort: { signal } }: Session): Promise<Recognizer> {
+    const plans = plansFor(pair, wish, await thisDevice());
     const last = plans.at(-1)!;
+    const lastPicked = plans.findLast((plan) => plan.model === wish.model);
     let problem: unknown;
     const use = (recognizer: Recognizer) => {
       const better = plans.slice(0, plans.indexOf(recognizer.plan));
-      this.#problem = better.flatMap((plan) => this.#avoid.get(plan) ?? this.#missing.get(plan) ?? []).join(' ');
+      const reasons = better.flatMap((plan) => this.#avoid.get(plan) ?? this.#missing.get(plan) ?? []);
+      const stopped = this.#stopped && this.#stopped !== recognizer.plan ? [`${onDevice(this.#stopped)} stopped working.`] : [];
+      this.#problem = (reasons.length ? reasons : stopped).join(' ');
       return recognizer;
     };
     let megabytes = Infinity;
@@ -357,10 +363,10 @@ export class Captioner {
       try {
         const recognizer = this.#loaded?.plan === plan ? this.#loaded : await this.#load(plan, signal);
         signal.throwIfAborted(); // then it is up to the next session what to do with this model
-        // Someone who picked a slow model on purpose gets it.
+        // Someone who picked a slow model on purpose gets it, if there is no faster way to run it.
         const enough = recognizer.milliseconds < TOO_SLOW_MS;
         rememberSpeed(plan.id, recognizer.milliseconds, enough);
-        if (enough || plan.id === choice || plan === last) return use(recognizer);
+        if (enough || plan === lastPicked || plan === last) return use(recognizer);
         this.#avoid.set(plan, describeSlowness(plan, recognizer.milliseconds));
         console.info(this.#avoid.get(plan));
         this.#loaded = null;
