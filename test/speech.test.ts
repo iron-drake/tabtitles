@@ -122,6 +122,22 @@ test('someone who never pauses is cut at their softest moment, without losing au
   assert.notEqual(parts[0]!.utterance, parts[1]!.utterance);
 });
 
+test('it is known when each utterance began, also after such a cut', () => {
+  const segmenter = new Segmenter();
+  const began: number[] = [];
+  let heard = 0;
+  for (const [length, probability] of [[2, 0.02], [14, 0.95], [0.1, 0.6], [16, 0.95], [2, 0.02]] as const) {
+    for (const end = heard + length * SAMPLE_RATE; heard < end; ) {
+      heard += FRAME;
+      for (const event of segmenter.push(new Float32Array(FRAME), probability)) {
+        if (event.type === 'start') began.push((heard - event.samples) / SAMPLE_RATE);
+      }
+    }
+  }
+  assert.equal(began.length, 2);
+  assert.ok(Math.abs(began[0]! - 1.7) < 0.1 && Math.abs(began[1]! - 16) < 0.2, `began at ${began} s`);
+});
+
 test('after a long stretch, a shorter pause is enough', () => {
   assert.equal(ends(segment([10, 0.9], [0.4, 0.05], [3, 0.9], [1, 0.05])).length, 2);
   assert.equal(ends(segment([7.5, 0.9], [0.7, 0.05], [3, 0.9], [1, 0.05])).length, 1, 'the pause itself does not count');

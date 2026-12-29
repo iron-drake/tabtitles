@@ -170,11 +170,14 @@ export class Transcript {
     }
   }
 
-  /** Someone's name is only shown where they start talking, not on every sentence. */
+  /** The name and the time are only shown where someone starts talking, and again after a minute, not on every sentence. */
   #markContinued(item: Element | null | undefined): void {
     if (!(item instanceof HTMLElement)) return;
     const previous = item.previousElementSibling as HTMLElement | null;
-    item.classList.toggle('continued', previous?.dataset.speaker === item.dataset.speaker);
+    const isSameMinute = !!previous && minuteOf(previous) === minuteOf(item);
+    item.classList.toggle('continued', isSameMinute && previous.dataset.speaker === item.dataset.speaker);
+    const time = item.querySelector('time');
+    if (time) time.ariaHidden = String(isSameMinute); // or screen readers would say it again and again
   }
 
   #scrollToEnd(): void {
@@ -220,6 +223,7 @@ function render(caption: Caption, untranslated: boolean): HTMLLIElement {
   if (caption.final) text.textContent = caption.text;
   else showUnfinished(text, caption.text);
   item.append(name, text);
+  if (caption.at !== undefined) name.after(timeOf(new Date(caption.at)));
   if (untranslated) {
     const note = document.createElement('small');
     note.textContent = 'Not translated';
@@ -228,6 +232,21 @@ function render(caption: Caption, untranslated: boolean): HTMLLIElement {
   }
   return item;
 }
+
+// As the reader is used to it: 14:32:05 or 2:32:05 PM.
+const CLOCK = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
+
+function timeOf(date: Date): HTMLTimeElement {
+  const time = document.createElement('time');
+  time.dateTime = date.toISOString();
+  time.dir = 'auto';
+  time.textContent = CLOCK.format(date);
+  time.title = DATE.format(date);
+  return time;
+}
+
+const minuteOf = (item: HTMLElement) => item.querySelector('time')?.dateTime.slice(0, '2026-12-29T14:32'.length);
 
 /** Words that stayed the same since the last update will probably stay. The rest is dimmed. */
 function showUnfinished(element: HTMLElement, text: string): void {

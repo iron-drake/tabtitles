@@ -54,10 +54,10 @@ export interface StartOptions {
   pair: Pair;
   choice: ModelChoice;
   /**
-   * Called repeatedly for one `id` as the text improves. An empty final means nothing was said.
+   * Called repeatedly for one `id` as the text improves. An empty final means nothing was said. `at` is when it began.
    * May still be called after `stop()`, for the last words before it.
    */
-  onCaption(caption: { id: string; text: string; final: boolean; lang: Language }): void;
+  onCaption(caption: { id: string; text: string; final: boolean; lang: Language; at: number }): void;
   /** Exactly what the speech model was given for a finished caption, just before `onCaption`. */
   onSound(id: string, samples: Float32Array): void;
   /** The `deviceId` of the one to use, if it is there. */
@@ -75,9 +75,11 @@ interface Session extends StartOptions {
   heard: Map<string, Transcript['heard']>;
   /** The language of their last sentence. */
   before?: Language;
+  /** When the current utterance began. */
+  startedAt: number;
 }
 
-type Job = DecodeJob & { session: Session; number: number };
+type Job = DecodeJob & { session: Session; number: number; at: number };
 
 /** Needing longer than this for a 3 s clip is too slow for live captions. */
 const TOO_SLOW_MS = 2000;
@@ -108,7 +110,7 @@ export class Captioner {
   #detector: { worker: Worker; ready: Promise<void> } | null = null;
   #queue: DecodeQueue<Job> = new DecodeQueue(
     (job) => this.#decode(job),
-    ({ session, utterance, number, audio, final, paused }, text) => {
+    ({ session, utterance, number, audio, final, paused, at }, text) => {
       const heard = session.heard.get(utterance);
       const lang = heard?.language ?? session.pair[0]; // which does not matter without a text
       if (final) session.heard.delete(utterance);
@@ -126,7 +128,7 @@ export class Captioner {
           this.#telephone = isTelephone(audio) ? this.#telephone + 1 : 0;
         }
       }
-      if (final || (text && !tooEarly)) session.onCaption({ id: utterance, text, final, lang });
+      if (final || (text && !tooEarly)) session.onCaption({ id: utterance, text, final, lang, at });
       this.#reportOn();
     },
     (a, b) =>
@@ -162,7 +164,8 @@ export class Captioner {
     const context = new AudioContext({ sampleRate: SAMPLE_RATE }); // the browser converts the microphone's rate
     signal.addEventListener('abort', () => void context.close());
     const recognizer = new Promise<never>(() => {});
-    const session: Session = { ...options, id: Date.now().toString(36), abort, recognizer, heard: new Map() };
+    const id = Date.now().toString(36);
+    const session: Session = { ...options, id, abort, recognizer, heard: new Map(), startedAt: 0 };
     this.#session = session;
     try {
       this.#events.status({ state: 'starting', step: 'microphone' });
@@ -280,6 +283,7 @@ export class Captioner {
   }
 
   #heard(session: Session, event: SegmentEvent): void {
+    if (event.type === 'start') session.startedAt = Date.now() - (event.samples / SAMPLE_RATE) * 1000;
     if (event.type !== 'snapshot' && session === this.#session) {
       this.#speaking = event.type === 'start';
       this.#reportOn();
@@ -292,6 +296,7 @@ export class Captioner {
         audio: event.audio,
         final: event.type === 'end',
         paused: event.type === 'snapshot' && event.paused,
+        at: Math.round(session.startedAt),
       });
     }
   }
