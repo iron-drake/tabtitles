@@ -3,12 +3,22 @@
 import type { Language, Pair } from '../../shared/languages.ts';
 import { crashedModels } from './crashes.ts';
 
-export const MODELS = ['nanoGpu', 'nanoCpu', 'tiny'] as const;
+/** All plans, best first. */
+export const PLANS = ['nanoGpu', 'nanoCpu', 'tiny'] as const;
+export type PlanId = (typeof PLANS)[number];
+
+/** What people can pick. */
+export const MODELS = ['cohere', 'tiny'] as const;
 export type Model = (typeof MODELS)[number];
-export type ModelChoice = 'auto' | Model;
+export interface Wish {
+  model: 'auto' | Model;
+  /** Use the GPU, if there is one. */
+  gpu: boolean;
+}
 
 export interface Plan {
-  id: Model;
+  id: PlanId;
+  model: Model;
   name: string;
   megabytes: number;
   usesGpu: boolean;
@@ -26,6 +36,7 @@ export interface Pack {
 }
 
 const COHERE_NANO = {
+  model: 'cohere' as const,
   name: 'Cohere Transcribe 2 Nano',
   megabytes: 264,
   languages: ['en', 'ar', 'de', 'el', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh'] as Language[],
@@ -64,13 +75,12 @@ function tiny(pair: Pair): Plan {
   const packs = PACKS.filter(({ languages }) => pair.some((language) => languages.includes(language)));
   const files = packs.map(({ name }) => name).join();
   const megabytes = Math.round(packs.reduce((sum, each) => sum + each.megabytes, DETECTOR_MEGABYTES));
-  const plan: Plan = tinyPlans.get(files) ?? { id: 'tiny', name: 'TinyASR', megabytes, usesGpu: false, packs };
+  const plan: Plan = tinyPlans.get(files) ?? { id: 'tiny', model: 'tiny', name: 'TinyASR', megabytes, usesGpu: false, packs };
   tinyPlans.set(files, plan);
   return plan;
 }
 
-export const planOf = (model: Model, pair: Pair): Plan =>
-  model === 'tiny' ? tiny(pair) : model === 'nanoGpu' ? NANO_GPU : NANO_CPU;
+export const planOf = (id: PlanId, pair: Pair): Plan => (id === 'tiny' ? tiny(pair) : id === 'nanoGpu' ? NANO_GPU : NANO_CPU);
 
 export const onDevice = (plan: Plan) => `${plan.name} on your ${plan.usesGpu ? 'GPU' : 'CPU'}`;
 
@@ -83,21 +93,25 @@ export interface Device {
   noGpu?: string;
   /** Has little memory for a web page. An iPhone closes one that uses 2 GB, counting the GPU's share. */
   phone: boolean;
-  /** Models that this page crashed with, probably because of their size. */
-  crashed: readonly Model[];
-  /** Models that were too slow here, and how many milliseconds they needed for a phrase. */
-  tooSlow: Partial<Record<Model, number>>;
+  /** Those that this page crashed with, probably because of their size. */
+  crashed: readonly PlanId[];
+  /** Those that were too slow here, and how many milliseconds they needed for a phrase. */
+  tooSlow: Partial<Record<PlanId, number>>;
 }
 
-/** Models to try, best first. The last one runs on any device. */
-export function plansFor(pair: Pair, choice: ModelChoice, device: Device): Plan[] {
+/** What to try, best first. The last one runs on any device. */
+export function plansFor(pair: Pair, { model, gpu }: Wish, device: Device): Plan[] {
+  const last = tiny(pair);
   const knowsBoth = pair.every((language) => COHERE_NANO.languages.includes(language));
-  if (!knowsBoth || device.crashed.length || choice === 'tiny') return [tiny(pair)];
-  const nano = [NANO_GPU, NANO_CPU].filter((plan) => device.gpu || !plan.usesGpu);
-  const picked = nano.filter((plan) => plan.id === choice);
+  if (!knowsBoth || device.crashed.length || model === 'tiny') return [last];
+  const usable = gpu && device.gpu ? [NANO_GPU, NANO_CPU] : [NANO_CPU];
+  const quick = usable.filter(({ id }) => !device.tooSlow[id]);
   // For a phone, it is probably too large.
-  const others = device.phone ? [] : nano.filter((plan) => !device.tooSlow[plan.id]);
-  return [...new Set([...picked, ...others, tiny(pair)])];
+  if (model === 'auto') return [...(device.phone ? [] : quick), last];
+  // Someone who picked it on purpose gets it, however slow it is.
+  const [leastSlow] = usable.toSorted((a, b) => (device.tooSlow[a.id] ?? 0) - (device.tooSlow[b.id] ?? 0));
+  const picked = quick.length ? quick : [leastSlow!];
+  return [...(device.phone ? picked.slice(0, 1) : picked), last]; // a phone may not survive a second attempt
 }
 
 export const isPhone = () => /iPhone|Android.+Mobile/.test(navigator.userAgent);
@@ -110,7 +124,7 @@ export async function thisDevice(): Promise<Device> {
     phone: isPhone(),
     // These can change while the page is open.
     get crashed() {
-      return MODELS.filter((model) => crashedModels().includes(model));
+      return PLANS.filter((id) => crashedModels().includes(id));
     },
     get tooSlow() {
       return slowModels();
@@ -122,10 +136,13 @@ export async function thisDevice(): Promise<Device> {
 const TOO_SLOW = 'slow-models';
 const slowModels = (): Device['tooSlow'] => JSON.parse(localStorage.getItem(TOO_SLOW) ?? '{}');
 
-export function rememberSpeed(model: Model, milliseconds: number, enough: boolean): void {
-  const { [model]: _, ...others } = slowModels();
-  localStorage.setItem(TOO_SLOW, JSON.stringify(enough ? others : { ...others, [model]: Math.round(milliseconds) }));
+export function rememberSpeed(id: PlanId, milliseconds: number, enough: boolean): void {
+  const { [id]: _, ...others } = slowModels();
+  localStorage.setItem(TOO_SLOW, JSON.stringify(enough ? others : { ...others, [id]: Math.round(milliseconds) }));
 }
+
+/** The computer may only have been busy. */
+export const forgetSpeeds = () => localStorage.removeItem(TOO_SLOW);
 
 async function gpuProblem(): Promise<string | undefined> {
   if (!isSecureContext) return 'Browsers only let https:// pages and localhost use the GPU.';

@@ -10,15 +10,17 @@ import { Captioner, type Status } from './speech/captioner.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
 import {
   MODELS,
+  PLANS,
   describeSlowness,
+  forgetSpeeds,
   isPhone,
   onDevice,
   planOf,
   plansFor,
   thisDevice,
   type Device,
-  type ModelChoice,
   type Plan,
+  type Wish,
 } from './speech/plans.ts';
 import { MAX_PLAYABLE, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
@@ -33,6 +35,7 @@ const codeInput = $<HTMLInputElement>('room-code');
 const joinPage = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
 const modelSelect = $<HTMLSelectElement>('model');
+const gpuBox = $<HTMLInputElement>('gpu');
 const roomView = $('room');
 const microphoneSelect = $<HTMLSelectElement>('microphone');
 const micButton = $<HTMLButtonElement>('mic');
@@ -65,7 +68,7 @@ function remember(key: string, value: string): void {
 }
 
 const names = (languages: readonly Language[]) => languages.map(languageName).join(' or ');
-const modelChoice = () => modelSelect.value as ModelChoice;
+const wish = () => ({ model: modelSelect.value, gpu: gpuBox.checked }) as Wish;
 
 // ---- Start page ----
 
@@ -143,10 +146,13 @@ void thisDevice().then((found) => {
   device = found;
   describeModel();
 });
-modelSelect.value = recall('model') ?? 'auto';
+modelSelect.value = recall('model')?.replace(/^nano.+/, 'cohere') ?? 'auto'; // there used to be one for each processor
 if (!modelSelect.value) modelSelect.value = 'auto'; // it was one that no longer exists
-modelSelect.onchange = () => {
+gpuBox.checked = recall('gpu') !== 'off';
+modelSelect.onchange = gpuBox.onchange = () => {
   remember('model', modelSelect.value);
+  remember('gpu', gpuBox.checked ? 'on' : 'off');
+  if (modelSelect.value === 'cohere') forgetSpeeds(); // picked on purpose, so try again
   describeModel();
 };
 nameInput.value = recall('name') ?? '';
@@ -173,33 +179,37 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.copy-link'))
 
 /** People who know that there is a better model should not have to wonder why they do not get it. */
 function whyNotBest(plan: Plan): string {
-  const choice = modelChoice();
-  if (choice === plan.id) return ' You picked this model yourself.';
-  if (choice === 'auto' && device.phone) return '';
-  const { name, languages, usesGpu } = planOf(choice === 'auto' ? 'nanoCpu' : choice, pair);
+  const { model } = wish();
+  if (model === plan.model) return ' You picked this model yourself.' + whyNoGpu(plan);
+  if (model === 'auto' && device.phone) return '';
+  const { name, languages } = planOf('nanoCpu', pair);
   const unknown = pair.filter((language) => languages && !languages.includes(language));
   if (unknown.length) return ` ${name} does not know ${names(unknown)}.`;
   const [crashed] = device.crashed;
   if (crashed) return ` This page crashed while using ${onDevice(planOf(crashed, pair))}.`;
-  if (usesGpu && !device.gpu) return ' The model that you picked needs a GPU.';
-  return MODELS.slice(0, MODELS.indexOf(plan.id))
+  const tooSlow = PLANS.slice(0, PLANS.indexOf(plan.id))
     .map((better) => device.tooSlow[better] && ` ${describeSlowness(planOf(better, pair), device.tooSlow[better])}`)
     .join('');
+  return tooSlow + whyNoGpu(plan);
+}
+
+/** Easily forgotten, because the browser remembers it. */
+function whyNoGpu(plan: Plan): string {
+  const [better] = plansFor(pair, { ...wish(), gpu: true }, device);
+  return !wish().gpu && better!.usesGpu && !plan.usesGpu ? ' You have turned the GPU off.' : '';
 }
 
 function describeModel(): void {
   for (const [i, model] of MODELS.entries()) {
-    const { name, languages = LANGUAGES, megabytes, usesGpu } = planOf(model, pair);
-    const option = modelSelect.options[i + 1]!; // after "Automatic"
-    option.text = `${name} (${languages.length} languages), on ${usesGpu ? 'GPU' : 'CPU'}, ${megabytes} MB`;
-    option.disabled = usesGpu && !device.gpu;
+    const { name, languages = LANGUAGES, megabytes } = planOf(model === 'cohere' ? 'nanoCpu' : 'tiny', pair);
+    modelSelect.options[i + 1]!.text = `${name} (${languages.length} languages), ${megabytes} MB`; // after "Automatic"
   }
-  const best = (device: Device) => plansFor(pair, modelChoice(), device)[0]!;
+  const best = (device: Device) => plansFor(pair, wish(), device)[0]!;
   const plan = best(device);
   let hint = `If you speak: ${onDevice(plan)}. Downloads ${plan.megabytes}\u00a0MB the first time.`;
   if (!('Translator' in self)) hint += ` The translator is about ${2 * translatorSize(pair)}\u00a0MB more.`;
   if (device.noGpu && plan !== best({ ...device, gpu: true })) hint += ` ${device.noGpu}`;
-  if (plan.id !== modelSelect.value) hint += whyNotBest(plan);
+  hint += plan.model === wish().model ? whyNoGpu(plan) : whyNotBest(plan);
   $('model-hint').textContent = hint;
 }
 
@@ -397,7 +407,7 @@ function startCaptions(): void {
   prepareTranslator();
   void captioner.start({
     pair,
-    choice: modelChoice(),
+    wish: wish(),
     microphone: recall('microphone') ?? undefined,
     onSound(id, samples) {
       if (here !== client) return;
@@ -541,7 +551,7 @@ addEventListener('pagehide', () => nowUsing());
 const [visit] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
 const isReload = visit?.type === 'reload' || !!(document as { wasDiscarded?: boolean }).wasDiscarded;
 const before = noticeCrash();
-const crashed = MODELS.find((model) => model === before);
+const crashed = PLANS.find((id) => id === before);
 if (crashed) localStorage.removeItem('model'); // or it might crash again in every new tab
 if (!isReload && !crashed) history.replaceState(null, '');
 route(); // at the end, when everything that it uses is there

@@ -4,7 +4,7 @@ import { cleanText, endsSentence, isLooping, withoutLastWord } from '../src/spee
 import { DecodeQueue, type DecodeJob } from '../src/speech/decode-queue.ts';
 import { LANGUAGES, type Pair } from '../shared/languages.ts';
 import { canTellApart, languageOf } from '../src/languages.ts';
-import { planOf, plansFor, thisDevice } from '../src/speech/plans.ts';
+import { planOf, plansFor, thisDevice, type Device, type Wish } from '../src/speech/plans.ts';
 import { FRAME, SAMPLE_RATE, Segmenter, type SegmentEvent } from '../src/speech/segmenter.ts';
 
 // ---- Segmenter ----
@@ -301,25 +301,31 @@ test('the best model for the device comes first, and the last one runs on any de
   const laptop = { gpu: true, phone: false, crashed: [], tooSlow: {} };
   const phone = { ...laptop, phone: true };
   const old = { ...laptop, gpu: false };
-  const ids = (...args: Parameters<typeof plansFor>) => plansFor(...args).map((plan) => plan.id);
+  const ids = (pair: Pair, model: Wish['model'], device: Device, gpu = true) =>
+    plansFor(pair, { model, gpu }, device).map((plan) => plan.id);
   assert.deepEqual(ids(['en', 'ja'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'auto', old), ['nanoCpu', 'tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'auto', phone), ['tiny']);
   assert.deepEqual(ids(['en', 'de'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny'], 'also with the same letters');
   assert.deepEqual(ids(['en', 'ru'], 'auto', laptop), ['tiny'], 'Cohere does not know Russian');
+  // Without the tick in "Use GPU when available"
+  assert.deepEqual(ids(['en', 'ja'], 'auto', laptop, false), ['nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', phone, false), ['nanoCpu', 'tiny']);
   // Picked by hand
   assert.deepEqual(ids(['en', 'ja'], 'tiny', laptop), ['tiny']);
-  assert.deepEqual(ids(['en', 'ja'], 'nanoCpu', laptop), ['nanoCpu', 'nanoGpu', 'tiny']);
-  assert.deepEqual(ids(['en', 'ja'], 'nanoGpu', phone), ['nanoGpu', 'tiny'], 'if it does not fit');
-  assert.deepEqual(ids(['en', 'ja'], 'nanoGpu', old), ['nanoCpu', 'tiny'], 'before the GPU went away');
-  assert.deepEqual(ids(['en', 'ru'], 'nanoCpu', old), ['tiny'], 'in a room with other languages');
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', laptop), ['nanoGpu', 'nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', old), ['nanoCpu', 'tiny'], 'also if the GPU went away');
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', phone), ['nanoGpu', 'tiny'], 'if it does not fit, not twice');
+  assert.deepEqual(ids(['en', 'ru'], 'cohere', old), ['tiny'], 'in a room with other languages');
   // After a crash
   assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, crashed: ['nanoGpu'] }), ['tiny'], 'nothing as large again');
-  assert.deepEqual(ids(['en', 'ja'], 'nanoGpu', { ...phone, crashed: ['nanoGpu'] }), ['tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', { ...phone, crashed: ['nanoGpu'] }), ['tiny']);
   // On the next visit
   assert.deepEqual(ids(['en', 'ja'], 'auto', { ...old, tooSlow: { nanoCpu: 3100 } }), ['tiny'], 'not again');
   assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, tooSlow: { nanoGpu: 3100 } }), ['nanoCpu', 'tiny']);
-  assert.deepEqual(ids(['en', 'ja'], 'nanoCpu', { ...old, tooSlow: { nanoCpu: 3100 } }), ['nanoCpu', 'tiny'], 'on request');
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', { ...old, tooSlow: { nanoCpu: 3100 } }), ['nanoCpu', 'tiny'], 'on request');
+  const slow = { ...laptop, tooSlow: { nanoGpu: 2400, nanoCpu: 3100 } };
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', slow), ['nanoGpu', 'tiny'], 'the less slow one');
 });
 
 test('TinyASR loads what the languages of the room need, and nothing else', () => {

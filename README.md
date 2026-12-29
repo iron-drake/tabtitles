@@ -192,8 +192,8 @@ Russian, from [FLEURS](https://huggingface.co/datasets/google/fleurs). There, Ti
 
 Before Cohere's model is used, it has to transcribe a test clip correctly. If it cannot, crashes, or needs longer than
 two seconds, the same one on the CPU or TinyASR takes over, and the page says why. Everyone can also pick a model by
-hand, and the browser remembers that until the page crashes. If the connection breaks off during a download, it goes on
-from there.
+hand and turn the GPU off. The browser remembers both, except for a model that the page crashed with. If the connection
+breaks off during a download, it goes on from there.
 
 Phones have little memory, so there the translator is only loaded after the speech model. A page that needs too much is
 closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on in
@@ -214,8 +214,9 @@ the browser has to offer WebGPU on your system. As of December 2026:
 | Android | most phones | no | |
 | iPhone, iPad | | | yes |
 
-Also check that graphics acceleration is turned on in the browser's settings. For other graphics cards on Linux, close
-Chrome and start it with `--enable-unsafe-webgpu --ozone-platform=x11 --use-angle=vulkan
+Also check that there is a tick at "Use GPU when available" on the page where you join, under "Speech model and GPU", and
+that graphics acceleration is turned on in the browser's settings. For other graphics cards on Linux, close Chrome and
+start it with `--enable-unsafe-webgpu --ozone-platform=x11 --use-angle=vulkan
 --enable-features=Vulkan,VulkanFromANGLE`. The [WebGPU wiki](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status)
 has the current state.
 
