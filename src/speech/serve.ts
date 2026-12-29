@@ -7,7 +7,8 @@ import type { Plan } from './plans.ts';
 import selfTest from './self-test.wav?url';
 
 export type AsrRequest =
-  | { type: 'load'; plan: Plan }
+  /** Only Cohere's model has a decoder. If the rest of it uses the GPU, the decoder can still run on the CPU. */
+  | { type: 'load'; plan: Plan; decoderOnCpu: boolean }
   /** It is in one of these two languages. `before` is the one that they spoke last. */
   | { type: 'transcribe'; audio: Float32Array; pair: Pair; before?: Language };
 export interface Transcript {
@@ -22,17 +23,17 @@ export type AsrResponse =
    * that the connection broke off.
    */
   | { type: 'working'; trouble?: boolean }
-  /** `milliseconds` is how long this device takes to transcribe a 3 s clip. */
-  | { type: 'ready'; milliseconds: number }
+  /** `milliseconds` is how long this device takes to transcribe a 3 s clip, and `pace` for each part of a word. */
+  | { type: 'ready'; milliseconds: number; pace: number }
   | ({ type: 'text' } & Transcript)
   /** `unreachable` if the model could not be downloaded, so there is nothing wrong with the model or this device. */
   | { type: 'error'; message: string; unreachable?: boolean };
 
 export interface SpeechModel {
-  load(plan: Plan): Promise<void>;
+  load(plan: Plan, decoderOnCpu: boolean): Promise<void>;
   transcribe(audio: Float32Array, pair: Pair, before?: Language): Transcript | Promise<Transcript>;
-  /** Transcribes a clip that says "And so, my fellow Americans". Throws if that goes wrong. */
-  test(clip: Float32Array): void | Promise<void>;
+  /** Transcribes a clip that says "And so, my fellow Americans". Throws if that goes wrong. May return the pace. */
+  test(clip: Float32Array): void | Promise<number>;
 }
 
 export const reply = (message: AsrResponse) => self.postMessage(message);
@@ -52,7 +53,7 @@ export async function fromHuggingFace<T>(download: Promise<T>): Promise<T> {
 export function serve(model: SpeechModel): void {
   self.onmessage = async ({ data }: MessageEvent<AsrRequest>) => {
     try {
-      if (data.type === 'load') reply({ type: 'ready', milliseconds: await start(model, data.plan) });
+      if (data.type === 'load') reply({ type: 'ready', ...(await start(model, data.plan, data.decoderOnCpu)) });
       else reply({ type: 'text', ...(await model.transcribe(data.audio, data.pair, data.before)) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -61,14 +62,14 @@ export function serve(model: SpeechModel): void {
   };
 }
 
-async function start(model: SpeechModel, plan: Plan): Promise<number> {
-  const [wav] = await Promise.all([loadOurs(selfTest), model.load(plan)]);
+async function start(model: SpeechModel, plan: Plan, decoderOnCpu: boolean): Promise<{ milliseconds: number; pace: number }> {
+  const [wav] = await Promise.all([loadOurs(selfTest), model.load(plan, decoderOnCpu)]);
   const clip = Float32Array.from(new Int16Array(wav, 44), (sample) => sample / 32768);
   // The first time takes longer, because the browser still has to compile something.
   working();
   await model.test(clip);
   working();
   const startedAt = performance.now();
-  await model.test(clip);
-  return performance.now() - startedAt;
+  const pace = (await model.test(clip)) ?? 0;
+  return { milliseconds: performance.now() - startedAt, pace };
 }

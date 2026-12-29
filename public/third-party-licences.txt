@@ -268,14 +268,16 @@ SOFTWARE.
 
 
 ================================================================================
-The plan of the encoder of Cohere Transcribe 2 Nano by Cohere, changed
+How Cohere Transcribe 2 Nano by Cohere computes, changed
 https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
 ================================================================================
 
-cohere-encoder-merged.onnx is a changed version of encoder_model_q4.onnx from
-https://huggingface.co/onnx-community/cohere-transcribe-2.0-nano-ONNX, which is Cohere Transcribe 2 Nano by Cohere.
-Tabtitles changed it in December 2026 with tools/merge-steps.ts: several steps became one, and those for word times are
-gone. It is under the same licence as the original:
+large-encoder-gpu.onnx and large-decoder-gpu.onnx are changed versions of encoder_model_q4.onnx and
+decoder_model_merged_q4.onnx from https://huggingface.co/onnx-community/cohere-transcribe-2.0-nano-ONNX. The files
+small-encoder.onnx, small-decoder-gpu.onnx and small-decoder-cpu.onnx are changed versions of encoder_model_q4f16.onnx and
+decoder_model_merged_q4f16.onnx from https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB.
+Tabtitles changed them in December 2026 with tools/merge-steps.ts: several steps became one, those for word times are
+gone, and the small version computes with 32 instead of 16 bits. They are under the same licence as the originals:
 (The Apache License, Version 2.0, whose text is above.)
 
 

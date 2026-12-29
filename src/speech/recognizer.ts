@@ -8,6 +8,8 @@ import { Unreachable } from '../steady-fetch.ts';
 
 /** While loading, something happens more often than this, even on a slow device. */
 const LOADING_PATIENCE_MS = 30_000;
+/** If the GPU needs longer than this for each part of a word, the CPU may be faster at that. */
+const SLOW_PACE_MS = 50;
 
 /** How far the download is, or that the connection broke off. */
 export type LoadingNews = { loaded?: number; total?: number; trouble?: boolean };
@@ -18,28 +20,49 @@ export class Recognizer {
   readonly ready: Promise<void>;
   /** How long this device needs for a 3 s clip. */
   milliseconds = 0;
-  #worker: Worker;
+  #worker: Worker | undefined;
   #closed = false;
   /** Ends the request that is waiting for an answer. */
   #giveUp: (reason: Error) => void = () => {};
 
   constructor(plan: Plan, onNews: (news: LoadingNews) => void) {
     this.plan = plan;
-    this.#worker =
-      plan.id === 'tiny'
-        ? new Worker(new URL('./tiny.worker.ts', import.meta.url), { type: 'module', name: 'speech-to-text' })
-        : new Worker(new URL('./cohere.worker.ts', import.meta.url), { type: 'module', name: 'speech-to-text' });
     this.ready = this.#load(onNews);
   }
 
   async #load(onNews: (news: LoadingNews) => void): Promise<void> {
     try {
-      const request: AsrRequest = { type: 'load', plan: this.plan };
-      this.milliseconds = (await this.#request(request, 'ready', LOADING_PATIENCE_MS, onNews)).milliseconds;
+      const known = this.plan.usesGpu ? fasterDecoder() : 'cpu';
+      let pace = Infinity;
+      if (known !== 'cpu') {
+        try {
+          pace = await this.#start('gpu', onNews);
+          if (pace <= SLOW_PACE_MS || known) return;
+        } catch (error) {
+          if (error instanceof Unreachable || this.#closed) throw error;
+          console.warn(`${this.plan.name} does not work with its decoder on the GPU.`, error);
+        }
+      }
+      const other = await this.#start('cpu', onNews);
+      if (this.plan.usesGpu && known !== 'cpu') rememberDecoder(other < pace ? 'cpu' : 'gpu'); // for the next time
     } catch (error) {
       this.close();
       throw error;
     }
+  }
+
+  /** In a new worker, because one that reported an error is finished. */
+  async #start(decoder: Decoder, onNews: (news: LoadingNews) => void): Promise<number> {
+    if (this.#closed) throw new Error('the speech model was closed.');
+    this.#worker?.terminate();
+    this.#worker =
+      this.plan.id === 'tiny'
+        ? new Worker(new URL('./tiny.worker.ts', import.meta.url), { type: 'module', name: 'speech-to-text' })
+        : new Worker(new URL('./cohere.worker.ts', import.meta.url), { type: 'module', name: 'speech-to-text' });
+    const request: AsrRequest = { type: 'load', plan: this.plan, decoderOnCpu: decoder === 'cpu' };
+    const { milliseconds, pace } = await this.#request(request, 'ready', LOADING_PATIENCE_MS, onNews);
+    this.milliseconds = milliseconds;
+    return pace;
   }
 
   /** One at a time. If this rejects, the recognizer is unusable and a new one must be loaded. */
@@ -49,7 +72,7 @@ export class Recognizer {
   }
 
   close(): void {
-    this.#worker.terminate();
+    this.#worker?.terminate();
     this.#closed = true;
     this.#giveUp(new Error('the speech model was closed.')); // a stopped worker never answers
   }
@@ -61,7 +84,8 @@ export class Recognizer {
     patience: number,
     onNews?: (news: LoadingNews) => void,
   ): Promise<Extract<AsrResponse, { type: T }>> {
-    if (this.#closed) throw new Error('the speech model was closed.');
+    const worker = this.#worker;
+    if (this.#closed || !worker) throw new Error('the speech model was closed.');
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise((resolve, reject) => {
@@ -71,15 +95,15 @@ export class Recognizer {
           clearTimeout(timer);
           timer = setTimeout(() => reject(new Error('the speech model stopped responding.')), patience);
         };
-        this.#worker.onmessage = ({ data }: MessageEvent<AsrResponse>) => {
+        worker.onmessage = ({ data }: MessageEvent<AsrResponse>) => {
           wait();
           if (data.type === expected) resolve(data as Extract<AsrResponse, { type: T }>);
           else if (data.type === 'progress') onNews?.(data);
           else if (data.type === 'working' && data.trouble) onNews?.({ trouble: true });
           else if (data.type === 'error') reject(data.unreachable ? new Unreachable(data.message) : new Error(data.message));
         };
-        this.#worker.onerror = ({ message }) => reject(new Error(message || 'the speech model could not be loaded.'));
-        this.#worker.postMessage(request);
+        worker.onerror = ({ message }) => reject(new Error(message || 'the speech model could not be loaded.'));
+        worker.postMessage(request);
         wait();
       });
     } finally {
@@ -87,3 +111,16 @@ export class Recognizer {
     }
   }
 }
+
+/** Where Cohere's model writes its text, word by word, while the rest of it uses the GPU. */
+type Decoder = 'gpu' | 'cpu';
+
+/** In the storage of the browser, because it takes a while to find out. An update of the browser can change it. */
+const FASTER_DECODER = 'faster-decoder';
+
+/** If this browser has compared them on this device. */
+function fasterDecoder(): Decoder | undefined {
+  const [decoder, ...browser] = (localStorage.getItem(FASTER_DECODER) ?? '').split(' ');
+  return browser.join(' ') === navigator.userAgent ? (decoder as Decoder) : undefined;
+}
+const rememberDecoder = (decoder: Decoder) => localStorage.setItem(FASTER_DECODER, `${decoder} ${navigator.userAgent}`);

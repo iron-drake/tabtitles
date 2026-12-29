@@ -1,128 +1,76 @@
-// Makes src/speech/cohere-encoder-merged.onnx from the encoder of Cohere Transcribe 2 Nano.
+// Makes the files in src/speech/cohere from those of Cohere Transcribe 2 Nano on Hugging Face. They say how to compute;
+// the weights stay in their own files, untouched, and come from there.
 //
-// Browsers add some overhead to every step that a GPU does. The original plan has many tiny ones that a GPU
+// Browsers add some overhead to every step that a GPU does. The original plans have many tiny ones that a GPU
 // can do in one go, but ONNX Runtime only merges these by itself for the CPU and for CUDA:
-// - 145 normalisations, y = weight * x / sqrt(mean(x²) + epsilon), are 7 to 8 steps each;
-// - 170 times a bias is added to a matrix product, which that step could do itself.
-// It also computes word times, which the app does not need. The weights stay in their own file, untouched.
+// - normalisations, y = weight * x / sqrt(mean(x²) + epsilon), are 7 to 8 steps each;
+// - a bias that is added to a matrix product, which that step could do itself.
+// The decoder also sends one number to the GPU only to convert it there, and then waits for it, for every word.
+// The encoder also computes word times, which the app does not need.
 //
-//   node tools/merge-steps.ts encoder_model_q4.onnx src/speech/cohere-encoder-merged.onnx
+//   node tools/merge-steps.ts encoder_model_q4f16.onnx src/speech/cohere/small-encoder.onnx
+//   node tools/merge-steps.ts decoder_model_merged_q4f16.onnx src/speech/cohere/small-decoder-gpu.onnx
+//   node tools/merge-steps.ts decoder_model_merged_q4f16.onnx src/speech/cohere/small-decoder-cpu.onnx cpu
+//   node tools/merge-steps.ts encoder_model_q4.onnx src/speech/cohere/large-encoder-gpu.onnx
+//   node tools/merge-steps.ts decoder_model_merged_q4.onnx src/speech/cohere/large-decoder-gpu.onnx
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { FLOAT, GRAPH, NOTE, RESULT, STEP, WEIGHT, block, constant, fields, integer, one, readStep, step, texts, type Field, type Step } from './onnx.ts';
+import { with32Bits } from './with-32-bits.ts';
 
-const [input, output] = process.argv.slice(2) as [string, string];
-const file = readFileSync(input);
+const [input, output, processor] = process.argv.slice(2) as [string, string, string?];
+const model = fields(readFileSync(input));
+const graph = model.find((field) => field.no === GRAPH)!;
+const parts = fields(input.includes('f16') ? with32Bits(graph.body, processor === 'cpu') : graph.body);
+const steps = parts.filter((part) => part.no === STEP).map((part) => readStep(part.raw));
+const nameOf = (part: Field) => texts(part.body, part.no === WEIGHT ? 8 : 1)[0]!;
 
-// ---- Protocol buffers, the format of .onnx files: just enough to read them and to write a few new nodes ----
+const maker = new Map(steps.flatMap((each) => each.outputs.map((name) => [name, each] as const)));
+const users = new Map<string, Step[]>();
+for (const each of steps) for (const name of each.inputs) users.set(name, [...(users.get(name) ?? []), each]);
 
-interface Field {
-  no: number;
-  /** For numbers. */
-  value: number;
-  /** For everything else: where the contents are. */
-  from: number;
-  to: number;
-  /** The whole field, with its tag. */
-  raw: Buffer;
+const weights = new Set(parts.filter((part) => part.no === WEIGHT).map(nameOf));
+for (const each of steps) {
+  if (each.op === 'Cast' && weights.has(each.inputs[0]!)) weights.add(each.outputs[0]!); // to 32 bits
+  if (each.op === 'Constant' && isList(each)) weights.add(each.outputs[0]!); // a few are in the graph itself
 }
 
-function varint(at: number): [value: number, next: number] {
-  let value = 0;
-  for (let shift = 1; ; shift *= 128) {
-    const byte = file[at++]!;
-    value += (byte & 127) * shift;
-    if (byte < 128) return [value, at];
-  }
+function isList({ attributes }: Step): boolean {
+  const tensor = one(attributes[0]!.body, 5)?.body;
+  return !!tensor && one(tensor, 2)!.value === FLOAT && fields(tensor).filter((field) => field.no === 1).length === 1;
 }
-
-function fields({ from, to }: { from: number; to: number }): Field[] {
-  const found: Field[] = [];
-  for (let at = from; at < to; ) {
-    const start = at;
-    let key: number, value = 0, contents: number;
-    [key, at] = varint(at);
-    const type = key % 8;
-    if (type === 0) [value, contents] = varint(at);
-    else if (type === 2) {
-      let length: number;
-      [length, at] = varint(at);
-      contents = at + length;
-    } else contents = at + (type === 5 ? 4 : 8);
-    found.push({ no: Math.floor(key / 8), value, from: at, to: contents, raw: file.subarray(start, contents) });
-    at = contents;
-  }
-  return found;
-}
-
-const text = ({ from, to }: Field) => file.toString('utf8', from, to);
-const one = (parent: Field, no: number) => fields(parent).find((field) => field.no === no);
-
-const number = (value: number): Buffer =>
-  value < 128 ? Buffer.of(value) : Buffer.concat([Buffer.of((value % 128) + 128), number(Math.floor(value / 128))]);
-const block = (no: number, contents: Buffer | string): Buffer => {
-  const bytes = Buffer.from(contents as string);
-  return Buffer.concat([number(no * 8 + 2), number(bytes.length), bytes]);
-};
-const integer = (no: number, value: number) => Buffer.concat([number(no * 8), number(value)]);
-
-// ---- The graph. The numbers are from https://github.com/onnx/onnx/blob/main/onnx/onnx.proto ----
-
-interface Node {
-  raw: Buffer;
-  inputs: string[];
-  outputs: string[];
-  name: string;
-  op: string;
-  attributes: Field[];
-}
-
-const model = fields({ from: 0, to: file.length });
-const graph = model.find((field) => field.no === 7)!;
-const parts = fields(graph);
-
-const nodes = parts.filter((part) => part.no === 1).map((part): Node => {
-  const all = fields(part);
-  const texts = (no: number) => all.filter((field) => field.no === no).map(text);
-  const attributes = all.filter((field) => field.no === 5);
-  return { raw: part.raw, inputs: texts(1), outputs: texts(2), name: texts(3)[0]!, op: texts(4)[0]!, attributes };
-});
-const nameOf = (part: Field) => text(one(part, part.no === 5 ? 8 : 1)!);
-const weights = new Set(parts.filter((part) => part.no === 5).map(nameOf));
-
-const maker = new Map(nodes.flatMap((node) => node.outputs.map((name) => [name, node] as const)));
-const users = new Map<string, Node[]>();
-for (const node of nodes) for (const name of node.inputs) users.set(name, [...(users.get(name) ?? []), node]);
 
 /** The step that uses this result, if there is only one and it is of this kind. */
-function next(node: Node | undefined, op: string): Node | undefined {
-  const using = node && users.get(node.outputs[0]!);
+function next(before: Step | undefined, op: string): Step | undefined {
+  const using = before && users.get(before.outputs[0]!);
   return using?.length === 1 && using[0]!.op === op ? using[0] : undefined;
 }
 
 /** The first number of a constant. */
-function constant(name: string): number | undefined {
-  const node = maker.get(name);
-  if (node?.op !== 'Constant') return undefined;
-  const tensor = one(node.attributes[0]!, 5)!;
-  const { from } = one(tensor, 9)!;
-  return one(tensor, 2)!.value === 1 ? file.readFloatLE(from) : Number(file.readBigInt64LE(from));
+function valueOf(name: string): number | undefined {
+  const made = maker.get(name);
+  if (made?.op !== 'Constant') return undefined;
+  const tensor = one(made.attributes[0]!.body, 5)!.body;
+  const { body } = one(tensor, 9)!;
+  return one(tensor, 2)!.value === FLOAT ? body.readFloatLE() : Number(body.readBigInt64LE());
 }
 
-const other = (node: Node, name: string) => node.inputs.find((input) => input !== name)!;
+const other = ({ inputs }: Step, name: string) => inputs.find((input) => input !== name)!;
 
 const epsilon = (value: number) => {
   const float = Buffer.alloc(5, 2 * 8 + 5);
   float.writeFloatLE(value, 1);
   return block(5, Buffer.concat([block(1, 'epsilon'), float, integer(20, 1)]));
 };
-// The axis is the last one, and stash_type 1 means computing with 32 bits. Both are the defaults.
-const merge = (op: string, domain: string, inputs: string[], { name, outputs }: Node, attributes: Buffer[]) =>
-  block(1, Buffer.concat([...inputs.map((i) => block(1, i)), block(2, outputs[0]!), block(3, name), block(4, op), ...attributes, block(7, domain)]));
 
 /** New steps, by the last one of those that they replace. */
-const merged = new Map<Node, { raw: Buffer; inputs: string[] }>();
+const merged = new Map<Step, { raw: Buffer; inputs: string[] }>();
+/** The axis is the last one, and stash_type 1 means computing with 32 bits. Both are the defaults. */
+function merge(op: string, domain: string, inputs: string[], last: Step, attributes: Buffer[]): void {
+  merged.set(last, { inputs, raw: step(op, inputs, last.outputs[0]!, attributes, last.name, domain) });
+}
 
-for (const pow of nodes.filter((node) => node.op === 'Pow')) {
+for (const pow of steps.filter(({ op }) => op === 'Pow')) {
   const mean = next(pow, 'ReduceMean');
   const add = next(mean, 'Add');
   const root = next(add, 'Sqrt');
@@ -132,40 +80,51 @@ for (const pow of nodes.filter((node) => node.op === 'Pow')) {
   if (!scaled) continue;
   const [x] = pow.inputs as [string];
   const weight = scaled.inputs.find((name) => weights.has(name));
-  const small = constant(other(add!, mean!.outputs[0]!));
-  const asExpected = constant(pow.inputs[1]!) === 2 && constant(mean!.inputs[1]!) === -1 && constant(inverse!.inputs[0]!) === 1;
+  const small = valueOf(other(add!, mean!.outputs[0]!));
+  const asExpected = valueOf(pow.inputs[1]!) === 2 && valueOf(mean!.inputs[1]!) === -1 && valueOf(inverse!.inputs[0]!) === 1;
   if (!weight || !small || !asExpected || !product!.inputs.includes(x)) throw new Error(`${pow.name} is different`);
-  const inputs = [x, weight];
-  merged.set(scaled, { inputs, raw: merge('SimplifiedLayerNormalization', '', inputs, scaled, [epsilon(small)]) });
+  merge('SimplifiedLayerNormalization', '', [x, weight], scaled, [epsilon(small)]);
 }
 const norms = merged.size;
 
-for (const product of nodes.filter((node) => node.op === 'MatMulNBits')) {
+for (const product of steps.filter(({ op }) => op === 'MatMulNBits')) {
   const add = next(product, 'Add');
   const bias = add?.inputs.find((name) => weights.has(name));
   if (!bias) continue;
   const [a, matrix, scales, zero = ''] = product.inputs as [string, string, string, string?];
-  const inputs = [a, matrix, scales, zero, '', bias];
-  merged.set(add!, { inputs, raw: merge('MatMulNBits', 'com.microsoft', inputs, add!, product.attributes.map((field) => field.raw)) });
+  merge('MatMulNBits', 'com.microsoft', [a, matrix, scales, zero, '', bias], add!, product.attributes.map(({ raw }) => raw));
 }
 
-// Keep what the first output needs, in the same order.
-const inputsOf = (node: Node) => merged.get(node)?.inputs ?? node.inputs;
-const needed = new Set<Node>();
-const [result] = parts.filter((part) => part.no === 12).map(nameOf);
-for (const queue = [maker.get(result!)]; queue.length; ) {
-  const node = queue.pop();
-  if (!node || needed.has(node)) continue;
-  needed.add(node);
-  queue.push(...inputsOf(node).map((name) => maker.get(name)));
+const products = merged.size - norms;
+
+// a * (b == c) needs the result of the comparison as a number. Choosing between a and 0 does not, so it stays on the CPU.
+for (const comparison of steps.filter(({ op }) => op === 'Equal')) {
+  const cast = next(comparison, 'Cast');
+  const product = next(cast, 'Mul');
+  if (!product) continue;
+  const [result, zero] = [product.outputs[0]!, `${product.outputs[0]}/0`];
+  const inputs = [comparison.outputs[0]!, other(product, cast!.outputs[0]!)];
+  merged.set(product, { inputs, raw: Buffer.concat([constant(zero, 0), step('Where', [...inputs, zero], result)]) });
+}
+
+// Keep what the results need, in the same order.
+const inputsOf = (each: Step) => merged.get(each)?.inputs ?? each.inputs;
+const isWanted = (result: string) => !result.startsWith('word_');
+const needed = new Set<Step>();
+for (const queue = parts.filter((part) => part.no === RESULT).map(nameOf).filter(isWanted).map((name) => maker.get(name)); queue.length; ) {
+  const each = queue.pop();
+  if (!each || needed.has(each)) continue;
+  needed.add(each);
+  queue.push(...inputsOf(each).map((name) => maker.get(name)));
 }
 const used = new Set([...needed].flatMap(inputsOf));
-const kept = parts.filter(({ no }, i) => {
-  if (no === 1 || no === 13) return false; // the nodes, which follow below, and notes about the results between them
-  if (no === 5) return used.has(nameOf(parts[i]!));
-  return no !== 12 || nameOf(parts[i]!) === result;
+const kept = parts.filter((part) => {
+  if (part.no === STEP || part.no === NOTE) return false; // the steps follow below
+  if (part.no === WEIGHT) return used.has(nameOf(part));
+  return part.no !== RESULT || isWanted(nameOf(part));
 });
-const steps = nodes.filter((node) => needed.has(node)).map((node) => merged.get(node)?.raw ?? node.raw);
-const contents = Buffer.concat([...steps, ...kept.map((part) => part.raw)]);
-writeFileSync(output, Buffer.concat(model.map((field) => (field === graph ? block(7, contents) : field.raw))));
-console.log(`${nodes.length} nodes became ${steps.length}: merged ${norms} normalisations and ${merged.size - norms} additions.`);
+const plan = steps.filter((each) => needed.has(each)).map((each) => merged.get(each)?.raw ?? each.raw);
+const contents = Buffer.concat([...plan, ...kept.map((part) => part.raw)]);
+writeFileSync(output, Buffer.concat(model.map((field) => (field === graph ? block(GRAPH, contents) : field.raw))));
+const conversions = merged.size - norms - products;
+console.log(`${steps.length} steps became ${plan.length}: merged ${norms} normalisations and ${products} additions, avoided ${conversions} conversions.`);

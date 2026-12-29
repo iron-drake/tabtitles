@@ -17,6 +17,10 @@ export class Guard extends LogitsProcessor {
   #sureness: number[] = [];
   /** It was stopped because it kept repeating itself. */
   #looping = false;
+  #startedAt = 0;
+  #steps = 0;
+  /** How long it takes to choose one token, in milliseconds. */
+  pace = 0;
 
   constructor(endOfText: number) {
     super();
@@ -32,6 +36,10 @@ export class Guard extends LogitsProcessor {
 
   /** Called before each token is chosen, with a score for every token in the vocabulary. */
   override _call([written]: bigint[][], candidates: Tensor): Tensor {
+    // The first one takes longer, because the model also reads the whole sound then.
+    if (this.#steps) this.pace = (performance.now() - this.#startedAt) / this.#steps;
+    else this.#startedAt = performance.now();
+    this.#steps++;
     const scores = candidates.data as Float32Array;
     if (isLooping(written!)) {
       this.#looping = true;

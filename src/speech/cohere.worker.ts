@@ -8,8 +8,14 @@ import gpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm?url';
 import type { Pair } from '../../shared/languages.ts';
 import { asScript, steadyFetch } from '../steady-fetch.ts';
 import { cleanText } from './clean-text.ts';
-import mergedEncoder from './cohere-encoder-merged.onnx?url';
+import largeDecoderGpu from './cohere/large-decoder-gpu.onnx?url';
+import largeEncoderGpu from './cohere/large-encoder-gpu.onnx?url';
+import smallDecoderCpu from './cohere/small-decoder-cpu.onnx?url';
+import smallDecoderGpu from './cohere/small-decoder-gpu.onnx?url';
+import smallEncoder from './cohere/small-encoder.onnx?url';
+import { keepFirefoxLooking } from './firefox-gpu.ts';
 import { Guard } from './guard.ts';
+import { LargeFiles, type LargeFile } from './pieces.ts';
 import type { Plan } from './plans.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
 import { fromHuggingFace, loadOurs, reply, serve, working, type Transcript } from './serve.ts';
@@ -17,13 +23,51 @@ import { fromHuggingFace, loadOurs, reply, serve, working, type Transcript } fro
 const REPOSITORY = 'onnx-community/cohere-transcribe-2.0-nano-ONNX';
 /** Pinned to a commit so that the model cannot change under us. */
 const REVISION = '772ddbc4c50b683b944afd58dc48e1bbc9040797';
+const LARGE = `https://huggingface.co/${REPOSITORY}/resolve/${REVISION}/onnx`;
+const SMALL = 'https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB/resolve/70a976384e2166ff571e1e513871b219f68cc6d5/onnx';
+
+/** The same model, with its numbers rounded more or less. */
+interface Version {
+  /** The numbers that it learned. */
+  weights: { encoder: LargeFile; decoder: LargeFile };
+  /**
+   * What to compute with them. Browsers add some overhead to every step that a GPU does, and Cohere's encoder consists of
+   * 2,333 of them. Ours computes exactly the same in 1,336. Made by tools/merge-steps.ts. Without one, there is one next
+   * to the weights.
+   */
+  plans: { encoder: PerProcessor; decoder: PerProcessor };
+}
+type PerProcessor = { gpu: string; cpu?: string };
+
+/** The second one is only used if the first one cannot be downloaded, because its repository belongs to a private person. */
+const VERSIONS: Version[] = [
+  {
+    weights: {
+      encoder: { url: `${SMALL}/encoder_model_q4f16.onnx_data`, bytes: 212_671_066 },
+      decoder: { url: `${SMALL}/decoder_model_merged_q4f16.onnx_data`, bytes: 48_234_496 },
+    },
+    plans: {
+      encoder: { gpu: smallEncoder, cpu: smallEncoder },
+      decoder: { gpu: smallDecoderGpu, cpu: smallDecoderCpu },
+    },
+  },
+  {
+    weights: {
+      encoder: { url: `${LARGE}/encoder_model_q4.onnx_data`, bytes: 423_022_036 },
+      decoder: { url: `${LARGE}/decoder_model_merged_q4.onnx_data`, bytes: 119_590_912 },
+    },
+    plans: { encoder: { gpu: largeEncoderGpu }, decoder: { gpu: largeDecoderGpu } },
+  },
+];
+const KEPT_IN = 'cohere-model';
 
 let recognize: AutomaticSpeechRecognitionPipeline;
 
-async function load({ usesGpu }: Plan): Promise<void> {
+async function load({ usesGpu }: Plan, decoderOnCpu: boolean): Promise<void> {
   // The library prepares sound with a small helper model that looks for a GPU even when everything else is
   // told to use the CPU. Some drivers never answer, and then nothing would happen.
   if (!usesGpu) Object.defineProperty(navigator, 'gpu', { value: undefined });
+  else if (navigator.userAgent.includes('Firefox/')) keepFirefoxLooking();
 
   env.fetch = (url, init) => steadyFetch(url, init, working);
 
@@ -39,36 +83,51 @@ async function load({ usesGpu }: Plan): Promise<void> {
   // then ask huggingface.co about the newest version every time, and fail offline with a cached model.
   env.remotePathTemplate = `{model}/resolve/${REVISION}/`;
 
-  if (usesGpu) await useMergedEncoder();
+  const processors = { encoder: usesGpu ? 'gpu' : 'cpu', decoder: usesGpu && !decoderOnCpu ? 'gpu' : 'cpu' } as const;
+  await useOurFiles(processors);
 
+  const device = { gpu: 'webgpu', cpu: 'wasm' } as const;
   recognize = await fromHuggingFace(
     pipeline('automatic-speech-recognition', REPOSITORY, {
-      // The encoder is one large matrix job, so it goes to the GPU. The decoder then makes many small steps, where
-      // waiting for the GPU each time costs more than the arithmetic, so it stays on WebAssembly.
-      device: { encoder_model: usesGpu ? 'webgpu' : 'wasm', decoder_model_merged: 'wasm' },
+      device: { encoder_model: device[processors.encoder], decoder_model_merged: device[processors.decoder] },
       // The library loads the encoder as "encoder_model", but adds up its download as "model".
       dtype: { encoder_model: 'q4', decoder_model_merged: 'q4', model: 'q4' },
-      progress_callback: (event) => {
-        if (event.status === 'progress_total') reply({ type: 'progress', loaded: event.loaded, total: event.total });
-      },
+      // Without this, the library collects all parts of a file before it puts them together, and has it twice for a moment.
+      progress_callback: () => working(),
     }),
   );
 }
 
-/**
- * Browsers add some overhead to every step that a GPU does, and Cohere's encoder consists of 2,333 of them.
- * Ours computes exactly the same in 1,336, with the same weights. It is made by tools/merge-steps.ts.
- */
-async function useMergedEncoder(): Promise<void> {
-  const cache = await caches.open(env.cacheKey);
+/** Whenever the library asks for the weights or a plan of the model, it gets those of the version that could be downloaded. */
+async function useOurFiles(processors: Record<'encoder' | 'decoder', 'gpu' | 'cpu'>): Promise<void> {
+  // Without space to keep them, or in a private window, the files are downloaded again the next time.
+  const store = await caches.open(KEPT_IN).catch(() => undefined);
+  const files = new LargeFiles(store, (loaded, total, trouble) =>
+    trouble ? working(true) : reply({ type: 'progress', loaded, total }),
+  );
+  const { weights, plans } =
+    VERSIONS[await fromHuggingFace(files.keepFirst(VERSIONS.map(({ weights }) => Object.values(weights))))]!;
+
+  const cache = await caches.open(env.cacheKey).catch(() => undefined);
+  await forgetWholeFiles(cache);
   env.useCustomCache = true;
   env.customCache = {
-    match: async (url: string) =>
-      url.endsWith('/onnx/encoder_model_q4.onnx')
-        ? new Response(await loadOurs(mergedEncoder))
-        : cache.match(url),
-    put: (url: string, response: Response) => cache.put(url, response),
+    async match(url: string) {
+      const [, name, end] = /\/onnx\/(encoder|decoder)_\w+(\.onnx|\.onnx_data)$/.exec(url) ?? [];
+      const part = name as 'encoder' | 'decoder' | undefined;
+      if (part && end === '.onnx_data') return files.open(weights[part]);
+      const plan = part && plans[part][processors[part]];
+      if (!plan) return cache?.match(url);
+      const file = await loadOurs(plan);
+      return new Response(file, { headers: { 'Content-Length': String(file.byteLength) } });
+    },
+    put: async (url: string, response: Response) => cache?.put(url, response),
   };
+}
+
+/** From the first versions of this app, which kept the model in one piece. */
+async function forgetWholeFiles(cache: Cache | undefined): Promise<void> {
+  for (const request of (await cache?.keys()) ?? []) if (request.url.endsWith('.onnx_data')) await cache!.delete(request);
 }
 
 /**
@@ -76,6 +135,10 @@ async function useMergedEncoder(): Promise<void> {
  * length of the text.
  */
 async function transcribe(audio: Float32Array, pair: Pair): Promise<Transcript> {
+  return (await write(audio, pair)).transcript;
+}
+
+async function write(audio: Float32Array, pair: Pair): Promise<{ transcript: Transcript; pace: number }> {
   // Room for fast talkers, but an end to it if something goes wrong. Greek needs two to three times as many
   // tokens per second as the other languages.
   const tokensPerSecond = pair.includes('el') ? 30 : 12;
@@ -86,13 +149,14 @@ async function transcribe(audio: Float32Array, pair: Pair): Promise<Transcript> 
     max_new_tokens: Math.ceil((audio.length / SAMPLE_RATE) * tokensPerSecond) + 12,
     logits_processor: processors,
   });
-  return { text: guard.invented ? '' : cleanText(text) };
+  return { transcript: { text: guard.invented ? '' : cleanText(text) }, pace: guard.pace };
 }
 
 /** Some GPU drivers compute wrong results without reporting an error. */
-async function test(clip: Float32Array): Promise<void> {
-  const { text } = await transcribe(clip, ['en', 'ja']);
+async function test(clip: Float32Array): Promise<number> {
+  const { transcript: { text }, pace } = await write(clip, ['en', 'ja']);
   if (!/fellow americans/i.test(text)) throw new Error(`the self-test failed: it heard "${text}".`);
+  return pace;
 }
 
 serve({ load, transcribe, test });
