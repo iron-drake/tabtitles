@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { after, before, test } from 'node:test';
+import { after, before, test, type TestContext } from 'node:test';
 import { WebSocketServer } from 'ws';
 import { attachRelay } from '../server/relay.ts';
 import { Rooms } from '../server/rooms.ts';
@@ -51,6 +51,7 @@ class Speaker {
   /** Those that were there before. */
   earlier: Caption[] = [];
   people: Person[] = [];
+  terms: string[] = [];
   #welcomed = Promise.withResolvers<void>();
   client: RoomClient;
 
@@ -63,6 +64,7 @@ class Speaker {
       },
       people: (people) => (this.people = people),
       caption: (caption) => this.received.push(caption),
+      terms: (terms) => (this.terms = terms),
       offline: () => (this.#welcomed = Promise.withResolvers()),
     });
   }
@@ -168,11 +170,79 @@ test('the page can create a room and ask about one, and learns why if it cannot'
   assert.match(id, LIMITS.roomPattern);
 });
 
+/** Here, all of them share the storage of one tab, which would make them the same person when they come back. */
+const asOthers = (t: TestContext) => t.mock.method(sessionStorage, 'getItem', () => undefined);
+
+test('several people can edit the list of terms at the same time', { timeout: 20_000 }, async (t) => {
+  asOthers(t);
+  const { code } = await createRoom(['en', 'ja'], ['Tabtitles', 'Kubernets']);
+  const [ann, ben] = [new Speaker(code, 'Ann'), new Speaker(code, 'Ben')];
+  await until(() => ann.terms.length === 2 && ben.terms.length === 2);
+  ann.client.terms([...ann.terms, 'CS2'], false);
+  ben.client.terms(['Tabtitles', 'Kubernetes'], false);
+  const all = ['CS2', 'Kubernetes', 'Tabtitles'];
+  const know = (...people: Speaker[]) => until(() => people.every(({ terms }) => terms.toSorted().join() === all.join()));
+  await know(ann, ben);
+
+  // Also what was typed during an outage, on both sides.
+  dropConnections();
+  await until(() => relay.clients.size === 0);
+  ann.client.terms([...ann.terms, 'WebGPU'], true);
+  ben.client.terms(ben.terms.filter((term) => term !== 'CS2'), true);
+  all.splice(0, 3, 'Kubernetes', 'Tabtitles', 'WebGPU');
+  await know(ann, ben);
+  const cat = new Speaker(code, 'Cat');
+  await know(cat);
+
+  // The last one before leaving gets through as well.
+  cat.client.terms([...cat.terms, 'Zoe'], true);
+  cat.client.leave();
+  all.push('Zoe');
+  await know(ann, ben);
+  for (const { client } of [ann, ben]) client.leave();
+});
+
+test('only names get through, whatever the browser of somebody else sends', { timeout: 20_000 }, async () => {
+  const { code } = await createRoom(['en', 'ja'], ['Tabtitles']);
+  const ann = new Speaker(code, 'Ann');
+  await until(() => ann.terms.length === 1);
+  const { id, seal } = await roomKeys(code);
+  const room = (await rooms.open(id, ''))!;
+  const send = async (list: unknown, edits: number) => room.setTerms({ terms: await seal(list, PURPOSE.terms), edits });
+  await send(['Tabtitles', 'approved = rejected', '<|en|>', 7, { b: 1 }, 'x'.repeat(5000), ...Array(1000).fill('Ben').map((name, i) => name + i)], 0);
+  await until(() => ann.terms.length > 1);
+  assert.equal(ann.terms.length, LIMITS.terms);
+  assert.ok(ann.terms.every((term) => /^[\w ]+$/.test(term) && term.length <= LIMITS.term), String(ann.terms));
+  for (const [i, list] of ['not a list', null, { length: 3 }].entries()) await send(list, i + 1);
+  ann.client.terms(['Kubernetes'], false);
+  await until(() => ann.terms.join() === 'Kubernetes');
+  ann.client.leave();
+});
+
+test('the list survives a restart of the server, even if the first one to come back did not know it', { timeout: 20_000 }, async (t) => {
+  asOthers(t);
+  const { code } = await createRoom(['en', 'ja'], ['Tabtitles']);
+  const ann = new Speaker(code, 'Ann');
+  await until(() => ann.terms.length === 1);
+  const { id } = await roomKeys(code);
+  const restarted = new Rooms();
+  await restarted.create(id, await (await roomKeys(code)).seal(['en', 'ja'], PURPOSE.languages));
+  t.mock.method(rooms, 'open', restarted.open.bind(restarted));
+  dropConnections();
+  const ben = new Speaker(code, 'Ben');
+  await until(() => ben.terms.length === 1);
+  assert.deepEqual(ben.terms, ['Tabtitles']);
+  assert.deepEqual(ann.terms, ['Tabtitles']);
+  for (const { client } of [ann, ben]) client.leave();
+});
+
 test('the server never sees the code, nor anything that somebody says', { timeout: 20_000 }, async () => {
-  const { code } = await createRoom(['en', 'ja']);
+  traffic = '';
+  const { code } = await createRoom(['en', 'ja'], ['Tabtitles']);
   const [ann, ben] = [new Speaker(code, 'Annabel'), new Speaker(code, 'Benedict')];
   await Promise.all([ann.online(), ben.online()]);
-  traffic = '';
+  ann.client.terms(['Tabtitles', 'Kubernetes'], false);
+  await until(() => ben.terms.length === 2);
   await until(() => ann.people.length === 2 && ben.people.length === 2);
   assert.deepEqual(ann.people.map((p) => p.name).sort(), ['Annabel', 'Benedict']);
   ann.say('u1', 'Nobody else knows.', '誰も知りません。');
@@ -188,7 +258,7 @@ test('the server never sees the code, nor anything that somebody says', { timeou
   const { id } = await roomKeys(code);
   assert.ok(traffic.includes(id));
   const decoded = traffic.replace(/[A-Za-z0-9+/]{40,}=*/g, (part) => part + Buffer.from(part, 'base64').toString());
-  for (const secret of [code, code.replaceAll('-', ''), 'Annabel', 'Benedict', 'Catherine', 'Nobody', '誰も', '"en"']) {
+  for (const secret of [code, code.replaceAll('-', ''), 'Annabel', 'Benedict', 'Catherine', 'Nobody', '誰も', '"en"', 'Tabtitles', 'Kubernetes']) {
     assert.ok(!decoded.includes(secret), secret);
   }
 });

@@ -180,6 +180,20 @@ function fakeModel() {
   return { queue, add, done, fail, started, emitted };
 }
 
+test('a finished caption never comes from a draft, for which a model takes less trouble', async () => {
+  const { add, done, started, emitted } = fakeModel();
+  add(1, 10, 'interim');
+  add(1, 10, 'final'); // the microphone was turned off at the same moment
+  await done();
+  await done();
+  add(2, 20, 'interim');
+  await done();
+  add(2, 20, 'final');
+  await done();
+  assert.deepEqual(started, [10, 10, 20, 20]);
+  assert.deepEqual(emitted, ['1:text10', '1:text10!', '2:text20', '2:text20!']);
+});
+
 test('only the newest interim is decoded, and finals go first', async () => {
   const { add, done, started, emitted } = fakeModel();
   add(1, 10, 'interim');
@@ -298,34 +312,42 @@ test('the backlog counts finished utterances that have no text yet', async () =>
 // ---- Choice of model ----
 
 test('the best model for the device comes first, and the last one runs on any device', () => {
-  const laptop = { gpu: true, phone: false, crashed: [], tooSlow: {} };
+  const laptop = { gpu: true, gpuForCohere: true, phone: false, crashed: [], tooSlow: {} };
   const phone = { ...laptop, phone: true };
-  const old = { ...laptop, gpu: false };
+  const old = { ...laptop, gpu: false, gpuForCohere: false };
+  const oldBrowser = { ...laptop, gpuForCohere: false };
   const ids = (pair: Pair, model: Wish['model'], device: Device, gpu = true) =>
     plansFor(pair, { model, gpu }, device).map((plan) => plan.id);
-  assert.deepEqual(ids(['en', 'ja'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tinyGpu', 'tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'auto', old), ['nanoCpu', 'tiny']);
-  assert.deepEqual(ids(['en', 'ja'], 'auto', phone), ['tiny']);
-  assert.deepEqual(ids(['en', 'de'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny'], 'also with the same letters');
-  assert.deepEqual(ids(['en', 'ru'], 'auto', laptop), ['tiny'], 'Cohere does not know Russian');
+  assert.deepEqual(ids(['en', 'ja'], 'auto', oldBrowser), ['nanoCpu', 'tinyGpu', 'tiny'], 'TinyASR needs less of it');
+  assert.deepEqual(ids(['en', 'ja'], 'auto', phone), ['tinyGpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...old, phone: true }), ['tiny']);
+  assert.deepEqual(ids(['en', 'de'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tinyGpu', 'tiny'], 'also with the same letters');
+  assert.deepEqual(ids(['en', 'ru'], 'auto', laptop), ['tinyGpu', 'tiny'], 'Cohere does not know Russian');
   // Without the tick in "Use GPU when available"
   assert.deepEqual(ids(['en', 'ja'], 'auto', laptop, false), ['nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', phone, false), ['tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'cohere', phone, false), ['nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'tiny', laptop, false), ['tiny']);
   // Picked by hand
-  assert.deepEqual(ids(['en', 'ja'], 'tiny', laptop), ['tiny']);
-  assert.deepEqual(ids(['en', 'ja'], 'cohere', laptop), ['nanoGpu', 'nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'tiny', laptop), ['tinyGpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'tiny', old), ['tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', laptop), ['nanoGpu', 'nanoCpu', 'tinyGpu', 'tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'cohere', old), ['nanoCpu', 'tiny'], 'also if the GPU went away');
-  assert.deepEqual(ids(['en', 'ja'], 'cohere', phone), ['nanoGpu', 'tiny'], 'if it does not fit, not twice');
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', phone), ['nanoGpu', 'tinyGpu', 'tiny'], 'if it does not fit, not twice');
   assert.deepEqual(ids(['en', 'ru'], 'cohere', old), ['tiny'], 'in a room with other languages');
   // After a crash
   assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, crashed: ['nanoGpu'] }), ['tiny'], 'nothing as large again');
   assert.deepEqual(ids(['en', 'ja'], 'cohere', { ...phone, crashed: ['nanoGpu'] }), ['tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'tiny', { ...phone, crashed: ['tinyGpu'] }), ['tiny'], 'the GPU can be the reason');
   // On the next visit
   assert.deepEqual(ids(['en', 'ja'], 'auto', { ...old, tooSlow: { nanoCpu: 3100 } }), ['tiny'], 'not again');
-  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, tooSlow: { nanoGpu: 3100 } }), ['nanoCpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...laptop, tooSlow: { nanoGpu: 3100 } }), ['nanoCpu', 'tinyGpu', 'tiny']);
+  assert.deepEqual(ids(['en', 'ja'], 'auto', { ...phone, tooSlow: { tinyGpu: 2500 } }), ['tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'cohere', { ...old, tooSlow: { nanoCpu: 3100 } }), ['nanoCpu', 'tiny'], 'on request');
   const slow = { ...laptop, tooSlow: { nanoGpu: 2400, nanoCpu: 3100 } };
-  assert.deepEqual(ids(['en', 'ja'], 'cohere', slow), ['nanoGpu', 'tiny'], 'the less slow one');
+  assert.deepEqual(ids(['en', 'ja'], 'cohere', slow), ['nanoGpu', 'tinyGpu', 'tiny'], 'the less slow one');
 });
 
 test('TinyASR loads what the languages of the room need, and nothing else', () => {
@@ -336,6 +358,7 @@ test('TinyASR loads what the languages of the room need, and nothing else', () =
   assert.equal(planOf('tiny', ['en', 'ja']).megabytes, 76);
   assert.equal(planOf('tiny', ['en', 'ja']), planOf('tiny', ['ja', 'en']), 'the same model, so it is not loaded again');
   assert.equal(planOf('tiny', ['en', 'ru']), planOf('tiny', ['uk', 'en']));
+  assert.notEqual(planOf('tinyGpu', ['en', 'ja']), planOf('tiny', ['en', 'ja']));
   for (const [i, language] of LANGUAGES.entries()) {
     const pair: Pair = [language, LANGUAGES[(i + 1) % LANGUAGES.length]!];
     const known = planOf('tiny', pair).packs!.flatMap(({ languages }) => languages);
@@ -359,7 +382,8 @@ test('the GPU is used if the browser really offers one, and if not, the page can
         else Reflect.deleteProperty(globalThis, name);
       }
     });
-    assert.equal(device.gpu, !device.noGpu);
+    assert.equal(device.gpuForCohere, !device.noGpu);
+    assert.ok(device.gpu || !device.gpuForCohere);
     return device.noGpu ?? '';
   };
   const real = async () => ({ info: { isFallbackAdapter: false } });

@@ -120,6 +120,22 @@ test('a room keeps the languages that it was created with, whatever the links of
   for (const { welcome } of [ann, ben]) assert.equal(welcome.languages, OTHER);
 });
 
+test('anyone can change the list of terms, and of two changes made at the same time only the first one counts', async () => {
+  const ann = await join('room-terms', 'Ann');
+  const ben = await join('room-terms', 'Ben');
+  assert.deepEqual([ann.welcome.terms, ann.welcome.edits], [undefined, 0]);
+  ann.client.send({ type: 'terms', terms: seal('Kubernetes'), edits: 0 });
+  ben.client.send({ type: 'terms', terms: seal('Tabtitles'), edits: 0 });
+  const first = await ann.client.next('terms');
+  assert.deepEqual(await ben.client.next('terms'), first);
+  assert.equal(first.edits, 1);
+  // The browser of whoever was too late puts both together.
+  ben.client.send({ type: 'terms', terms: seal('both'), edits: 1 });
+  for (const { client } of [ann, ben]) assert.deepEqual(await client.next('terms'), { type: 'terms', terms: seal('both'), edits: 2 });
+  const { welcome } = await join('room-terms', 'Cat');
+  assert.deepEqual([welcome.terms, welcome.edits], [seal('both'), 2]);
+});
+
 test('the server knows a room before anyone has joined', async () => {
   const answer = async (question: ClientMessage) => {
     const client = new Client();
@@ -218,7 +234,13 @@ test('bad input closes the connection and leaves the server running', async () =
       { type: 'join', room, name: 'A', languages },
       { type: 'create', room, languages },
     ]),
-    ...['Not encrypted.', '', 7, null, 'x'.repeat(LIMITS.content + 1)].map((content) => ({ type: 'caption', id: 'u1', content })),
+    ...['Not encrypted.', '', 7, null, 'x'.repeat(LIMITS.content + 1)].flatMap((content) => [
+      { type: 'caption', id: 'u1', content },
+      { type: 'terms', terms: content, edits: 0 },
+      { type: 'create', room, languages: PAIR, terms: content },
+    ]),
+    { type: 'terms', terms: seal('Tabtitles') },
+    { type: 'terms', terms: seal('Tabtitles'), edits: '0' },
     { type: 'nonsense' },
   ];
   for (const message of bad) {
@@ -363,9 +385,10 @@ test('with a store, rooms go on after a restart of the server', async () => {
   const { store } = fakeStore();
   const before = new Rooms(store);
   const id = 'a-room';
-  await before.create(id, PAIR);
+  await before.create(id, PAIR, 'Tabtitles');
   const room = await openRoom(before, id);
   room.join(connection, 'Ann');
+  room.setTerms({ terms: 'TabtitlesAndKubernetes', edits: 0 });
   const ben = room.join(connection, 'Ben')!;
   room.caption(ben, say('u1', 'Good morning.', true));
   room.caption(ben, say('u1', 'Good morning. おはようございます。', true));
@@ -380,14 +403,15 @@ test('with a store, rooms go on after a restart of the server', async () => {
   assert.deepEqual(one!.languages, PAIR);
   const back = one!.join(connection, 'Ben', ben.token)!;
   assert.equal(back.color, 1, 'the same as in his earlier captions, although Ann is not back yet');
-  assert.deepEqual(one!.finished.map(textOf), ['Good morning. おはようございます。']);
+  assert.deepEqual(one!.saved.captions.map(textOf), ['Good morning. おはようございます。']);
+  assert.equal(one!.saved.terms, 'TabtitlesAndKubernetes');
 });
 
 test('a store that does not answer is not mistaken for one without the room, and gets its history back', async () => {
   const { saved, store, silence } = fakeStore();
   const before = new Rooms(store);
   const id = 'a-room';
-  await before.create(id, PAIR);
+  await before.create(id, PAIR, 'Tabtitles');
   const ann = (await openRoom(before, id)).join(connection, 'Ann')!;
   (await openRoom(before, id)).caption(ann, say('u1', 'before the restart', true));
   await before.copy();
@@ -402,7 +426,8 @@ test('a store that does not answer is not mistaken for one without the room, and
   silence(false);
   await after.copy();
   assert.deepEqual(saved.get(id)!.captions.map(textOf), ['before the restart', 'after it']);
-  assert.deepEqual(room.finished.map(textOf), ['before the restart', 'after it']);
+  assert.deepEqual(room.saved.captions.map(textOf), ['before the restart', 'after it']);
+  assert.equal(room.saved.terms, 'Tabtitles');
 });
 
 test('nobody can fill the store with rooms, nor create too many', async (t) => {

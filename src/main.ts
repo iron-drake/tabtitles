@@ -5,7 +5,7 @@ import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
 import { languageName, preferredLanguage } from './languages.ts';
 import { Player, asFile } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
-import { problemWith, tidyCode } from './room-keys.ts';
+import { problemWith, roomKeys, tidyCode } from './room-keys.ts';
 import { Captioner, type Status } from './speech/captioner.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
 import {
@@ -22,6 +22,7 @@ import {
   type Plan,
   type Wish,
 } from './speech/plans.ts';
+import { merge, termsIn } from './term-list.ts';
 import { MAX_PLAYABLE, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
 import { openTranslator } from './translate/translator.ts';
@@ -31,6 +32,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const lobby = $('lobby');
 const startPage = $('start');
 const pairSelects = [$<HTMLSelectElement>('first-language'), $<HTMLSelectElement>('second-language')] as const;
+const ownTermsInput = $<HTMLTextAreaElement>('own-terms');
 const codeInput = $<HTMLInputElement>('room-code');
 const joinPage = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
@@ -39,6 +41,8 @@ const gpuBox = $<HTMLInputElement>('gpu');
 const roomView = $('room');
 const microphoneSelect = $<HTMLSelectElement>('microphone');
 const micButton = $<HTMLButtonElement>('mic');
+const termsPanel = $<HTMLDetailsElement>('expect');
+const termsInput = $<HTMLTextAreaElement>('terms');
 const download = $<HTMLProgressElement>('download');
 
 const START_TITLE = document.title;
@@ -46,7 +50,7 @@ const START_TITLE = document.title;
 let room = '';
 /** Its two languages. Everyone can speak both. */
 let pair: Pair = ['en', 'ja'];
-let device: Device = { gpu: false, phone: isPhone(), crashed: [], tooSlow: {} }; // until the browser has said whether there is a GPU
+let device: Device = { gpu: false, gpuForCohere: false, phone: isPhone(), crashed: [], tooSlow: {} }; // until the browser has said whether there is a GPU
 
 let client: RoomClient | null = null;
 let me: Person | undefined;
@@ -88,14 +92,44 @@ const UNKNOWN_ROOM = 'There is no room with this code. Check it, or ask for the 
 /** The room that this person has just created. */
 let created = '';
 
+/** The names and terms for the next room. They become more with every room that somebody creates here. */
+const ownTerms = {
+  get: () => termsIn(localStorage.getItem('terms') ?? ''),
+  set: (terms: string[]) => localStorage.setItem('terms', terms.join('\n')),
+};
+/** The ids of the last rooms that were created here. Nobody can find the code of a room from its id. */
+const ownRooms = () => localStorage.getItem('own-rooms')?.split(' ') ?? [];
+
+/** What was in each of the two fields the last time. Meanwhile, the list can have changed elsewhere. */
+const inField = new Map<HTMLTextAreaElement, string[]>();
+function fill(input: HTMLTextAreaElement, terms: string[]): void {
+  input.value = terms.join('\n');
+  inField.set(input, terms);
+  count(input, terms);
+}
+/** Makes the changes in a list that somebody has made in a field. */
+function withChanges(input: HTMLTextAreaElement, list: string[]): string[] {
+  const now = termsIn(input.value);
+  const terms = merge(inField.get(input)!, now, list);
+  inField.set(input, now);
+  count(input, terms);
+  return terms;
+}
+function count(input: HTMLTextAreaElement, { length }: string[]): void {
+  input.closest('details')!.querySelector('.count')!.textContent = length ? ` (${length})` : '';
+}
+ownTermsInput.oninput = () => ownTerms.set(withChanges(ownTermsInput, ownTerms.get()));
+
 $<HTMLFormElement>('create').onsubmit = async (event) => {
   event.preventDefault();
   const languages = pairSelects.map((select) => select.value);
   if (!isPair(languages)) return; // the browser has already said why
   localStorage.setItem('pair', languages.join('+'));
-  const opened = await waitFor(event.target as HTMLFormElement, createRoom(languages));
+  const opened = await waitFor(event.target as HTMLFormElement, createRoom(languages, ownTerms.get()));
   if (!opened) return;
   created = opened.code;
+  const { id } = await roomKeys(created);
+  localStorage.setItem('own-rooms', [...ownRooms(), id].slice(-50).join(' '));
   goTo(opened);
 };
 
@@ -152,7 +186,8 @@ gpuBox.checked = recall('gpu') !== 'off';
 modelSelect.onchange = gpuBox.onchange = () => {
   remember('model', modelSelect.value);
   remember('gpu', gpuBox.checked ? 'on' : 'off');
-  if (modelSelect.value === 'cohere') forgetSpeeds(); // picked on purpose, so try again
+  const { model } = wish();
+  if (model !== 'auto') forgetSpeeds(model); // picked on purpose, so try again
   describeModel();
 };
 nameInput.value = recall('name') ?? '';
@@ -180,17 +215,16 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.copy-link'))
 /** People who know that there is a better model should not have to wonder why they do not get it. */
 function whyNotBest(plan: Plan): string {
   const { model } = wish();
-  if (model === plan.model) return ' You picked this model yourself.' + whyNoGpu(plan);
+  if (model === plan.model) return ' You picked this model yourself.';
   if (model === 'auto' && device.phone) return '';
   const { name, languages } = planOf('nanoCpu', pair);
   const unknown = pair.filter((language) => languages && !languages.includes(language));
   if (unknown.length) return ` ${name} does not know ${names(unknown)}.`;
   const [crashed] = device.crashed;
   if (crashed) return ` This page crashed while using ${onDevice(planOf(crashed, pair))}.`;
-  const tooSlow = PLANS.slice(0, PLANS.indexOf(plan.id))
+  return PLANS.slice(0, PLANS.indexOf(plan.id))
     .map((better) => device.tooSlow[better] && ` ${describeSlowness(planOf(better, pair), device.tooSlow[better])}`)
     .join('');
-  return tooSlow + whyNoGpu(plan);
 }
 
 /** Easily forgotten, because the browser remembers it. */
@@ -208,8 +242,11 @@ function describeModel(): void {
   const plan = best(device);
   let hint = `If you speak: ${onDevice(plan)}. Downloads ${plan.megabytes}\u00a0MB the first time.`;
   if (!('Translator' in self)) hint += ` The translator is about ${2 * translatorSize(pair)}\u00a0MB more.`;
-  if (device.noGpu && plan !== best({ ...device, gpu: true })) hint += ` ${device.noGpu}`;
-  hint += plan.model === wish().model ? whyNoGpu(plan) : whyNotBest(plan);
+  // TinyASR writes the same without one, only a little later.
+  const withGpu = best({ ...device, gpu: true, gpuForCohere: true });
+  if (device.noGpu && plan !== withGpu && !withGpu.packs) hint += ` ${device.noGpu}`;
+  if (plan.model !== wish().model) hint += whyNotBest(plan);
+  hint += whyNoGpu(plan);
   $('model-hint').textContent = hint;
 }
 
@@ -270,6 +307,7 @@ function route(notice = ''): void {
   if (isOpening) void lookUp(code);
   $('opening').hidden = !isOpening;
   startPage.hidden = isOpening || !!room;
+  fill(ownTermsInput, ownTerms.get());
   $('promise').hidden = startPage.hidden; // the join page says it in a few words
   joinPage.hidden = !room;
   if (isWrong) notice = 'This invite link is not complete. Ask for it again, or type the room code.';
@@ -315,6 +353,10 @@ function enterRoom(): void {
   $('room-name').textContent = room;
   openPanes();
   showStatus({ state: 'off' });
+  terms = [];
+  addedByOthers.clear();
+  fill(termsInput, terms);
+  termsPanel.open = false;
   void keepScreenOn();
 
   client = new RoomClient(room, nameInput.value, pair, {
@@ -326,6 +368,7 @@ function enterRoom(): void {
       for (const caption of captions) show(caption, true);
     },
     people: (people) => showPeople(people, me?.id),
+    terms: followTerms,
     caption(caption) {
       announcing = true;
       read(reading);
@@ -362,6 +405,58 @@ function show(caption: Caption, isOld?: boolean): void {
   const sound = caption.speaker === me?.id ? sounds.get(caption.id) : undefined;
   const play = sound && (() => player.play(sound));
   panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? play : undefined));
+}
+
+// ---- Names and terms ----
+
+/** Those of this room. */
+let terms: string[] = [];
+/** During this visit. */
+const addedByOthers = new Set<string>();
+
+function editTerms(event: Event): void {
+  if (event instanceof InputEvent && event.isComposing) return; // Japanese that is not in its final characters yet
+  const before = terms;
+  terms = withChanges(termsInput, terms);
+  client?.terms(terms, true);
+  void ifOwnRoom(() => ownTerms.set(merge(before, terms, ownTerms.get())));
+}
+termsInput.addEventListener('input', editTerms);
+termsInput.addEventListener('compositionend', editTerms);
+termsInput.onblur = () => {
+  client?.terms(terms, false);
+  fill(termsInput, terms);
+};
+$('terms-done').onclick = () => closeTerms();
+termsPanel.onkeydown = ({ key, isComposing }) => {
+  if (key === 'Escape' && !isComposing) closeTerms();
+};
+function closeTerms(): void {
+  termsPanel.open = false;
+  termsPanel.querySelector('summary')!.focus();
+}
+
+/**
+ * Others have changed the list. Whoever has created the room keeps what they add. What they delete only goes if they have
+ * added it themselves, such as a word that was not finished, or anyone could empty a list that has grown for months.
+ */
+function followTerms(list: string[]): void {
+  const added = list.filter((term) => !terms.includes(term));
+  const deleted = terms.filter((term) => !list.includes(term) && addedByOthers.delete(term));
+  terms = list;
+  // Not under the hands of somebody who is typing. Then it comes when they leave the field.
+  if (document.activeElement === termsInput && document.hasFocus()) count(termsInput, terms);
+  else fill(termsInput, terms);
+  void ifOwnRoom(() => {
+    const own = ownTerms.get();
+    for (const term of added) if (!own.includes(term)) addedByOthers.add(term);
+    ownTerms.set([...new Set([...own.filter((term) => !deleted.includes(term)), ...added])]);
+  });
+}
+
+async function ifOwnRoom(keep: () => void): Promise<void> {
+  const { id } = await roomKeys(room);
+  if (ownRooms().includes(id)) keep();
 }
 
 function leave(notice: string): void {
@@ -409,6 +504,7 @@ function startCaptions(): void {
     pair,
     wish: wish(),
     microphone: recall('microphone') ?? undefined,
+    terms: () => terms.join('\n'),
     onSound(id, samples) {
       if (here !== client) return;
       sounds.set(id, asFile(samples));
@@ -426,15 +522,20 @@ function startCaptions(): void {
 
 let microphoneInUse = '';
 
-/** Only if there is a choice. Browsers tell the names once people have allowed the microphone. */
+/**
+ * Also if there is only one, or people wonder which one it is, and where the others are. But phones have no space for
+ * that. Browsers tell the names once people have allowed the microphone.
+ */
 async function listMicrophones(): Promise<void> {
   const devices = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? [];
-  const microphones = devices.filter(({ kind, label }) => kind === 'audioinput' && label);
-  microphoneSelect.replaceChildren(...microphones.map(({ label, deviceId }) => new Option(label, deviceId)));
-  microphoneSelect.value = microphoneInUse;
-  // Chrome lists these a second time, as "Default - Microphone".
+  // Chrome lists these a second time, as "Default - Microphone", but on Linux without a name.
+  const microphones = devices.filter(({ kind, label, deviceId }) => kind === 'audioinput' && (label || deviceId === 'default'));
   const real = microphones.filter(({ deviceId }) => !['default', 'communications'].includes(deviceId));
-  $('microphones').hidden = real.length < 2;
+  const isChoice = real.length > 1;
+  const offered = isChoice ? microphones : real;
+  microphoneSelect.replaceChildren(...offered.map(({ label, deviceId }) => new Option(label || 'Default', deviceId)));
+  if (isChoice) microphoneSelect.value = microphoneInUse;
+  $('microphones').hidden = !isChoice && (device.phone || !real.length);
 }
 microphoneSelect.onchange = () => {
   microphoneInUse = microphoneSelect.value; // or will be. If it does not work, choosing the old one again is a change.
@@ -502,7 +603,7 @@ function showStatus(status: Status): void {
       detail = `${onDevice(status.plan)}, ${(status.milliseconds / 1000).toFixed(1)} s per phrase.`;
       microphoneInUse = status.microphone;
       if (!wasOn) void listMicrophones();
-      detail += status.problem ? ` ${status.problem}` : whyNotBest(status.plan);
+      detail += status.problem ? ` ${status.problem}` : whyNotBest(status.plan) + whyNoGpu(status.plan);
       client?.mic(status.speaking ? 'speaking' : 'listening');
       break;
   }

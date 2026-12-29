@@ -4,7 +4,7 @@ import type { Language, Pair } from '../../shared/languages.ts';
 import { crashedModels } from './crashes.ts';
 
 /** All plans, best first. */
-export const PLANS = ['nanoGpu', 'nanoCpu', 'tiny'] as const;
+export const PLANS = ['nanoGpu', 'nanoCpu', 'tinyGpu', 'tiny'] as const;
 export type PlanId = (typeof PLANS)[number];
 
 /** What people can pick. */
@@ -71,16 +71,17 @@ const DETECTOR_MEGABYTES = 3.9;
 const tinyPlans = new Map<string, Plan>();
 
 /** Always the same object for the same files, so that they are not loaded again. */
-function tiny(pair: Pair): Plan {
+function tiny(pair: Pair, id: 'tinyGpu' | 'tiny'): Plan {
   const packs = PACKS.filter(({ languages }) => pair.some((language) => languages.includes(language)));
-  const files = packs.map(({ name }) => name).join();
+  const key = [id, ...packs.map(({ name }) => name)].join();
   const megabytes = Math.round(packs.reduce((sum, each) => sum + each.megabytes, DETECTOR_MEGABYTES));
-  const plan: Plan = tinyPlans.get(files) ?? { id: 'tiny', model: 'tiny', name: 'TinyASR', megabytes, usesGpu: false, packs };
-  tinyPlans.set(files, plan);
+  const plan: Plan = tinyPlans.get(key) ?? { id, model: 'tiny', name: 'TinyASR', megabytes, usesGpu: id === 'tinyGpu', packs };
+  tinyPlans.set(key, plan);
   return plan;
 }
 
-export const planOf = (id: PlanId, pair: Pair): Plan => (id === 'tiny' ? tiny(pair) : id === 'nanoGpu' ? NANO_GPU : NANO_CPU);
+export const planOf = (id: PlanId, pair: Pair): Plan =>
+  id === 'nanoGpu' ? NANO_GPU : id === 'nanoCpu' ? NANO_CPU : tiny(pair, id);
 
 export const onDevice = (plan: Plan) => `${plan.name} on your ${plan.usesGpu ? 'GPU' : 'CPU'}`;
 
@@ -88,7 +89,10 @@ export const describeSlowness = (plan: Plan, milliseconds: number) =>
   `${onDevice(plan)} is too slow: ${(milliseconds / 1000).toFixed(1)} s per phrase.`;
 
 export interface Device {
+  /** Has a GPU that this page can use. */
   gpu: boolean;
+  /** Its browser can also run Cohere's model there, which takes a newer one. */
+  gpuForCohere: boolean;
   /** Why not, in words for the person who expected their GPU to be used. */
   noGpu?: string;
   /** Has little memory for a web page. An iPhone closes one that uses 2 GB, counting the GPU's share. */
@@ -101,25 +105,30 @@ export interface Device {
 
 /** What to try, best first. The last one runs on any device. */
 export function plansFor(pair: Pair, { model, gpu }: Wish, device: Device): Plan[] {
-  const last = tiny(pair);
+  const last = tiny(pair, 'tiny');
+  if (device.crashed.length) return [last];
+  const onGpu = tiny(pair, 'tinyGpu');
+  const tinies = gpu && device.gpu && !device.tooSlow.tinyGpu ? [onGpu, last] : [last];
   const knowsBoth = pair.every((language) => COHERE_NANO.languages.includes(language));
-  if (!knowsBoth || device.crashed.length || model === 'tiny') return [last];
-  const usable = gpu && device.gpu ? [NANO_GPU, NANO_CPU] : [NANO_CPU];
+  if (!knowsBoth || model === 'tiny') return tinies;
+  const usable = gpu && device.gpuForCohere ? [NANO_GPU, NANO_CPU] : [NANO_CPU];
   const quick = usable.filter(({ id }) => !device.tooSlow[id]);
   // For a phone, it is probably too large.
-  if (model === 'auto') return [...(device.phone ? [] : quick), last];
+  if (model === 'auto') return [...(device.phone ? [] : quick), ...tinies];
   // Someone who picked it on purpose gets it, however slow it is.
   const [leastSlow] = usable.toSorted((a, b) => (device.tooSlow[a.id] ?? 0) - (device.tooSlow[b.id] ?? 0));
   const picked = quick.length ? quick : [leastSlow!];
-  return [...(device.phone ? picked.slice(0, 1) : picked), last]; // a phone may not survive a second attempt
+  return [...(device.phone ? picked.slice(0, 1) : picked), ...tinies]; // a phone may not survive a second attempt
 }
 
 export const isPhone = () => /iPhone|Android.+Mobile/.test(navigator.userAgent);
 
 export async function thisDevice(): Promise<Device> {
-  const noGpu = await gpuProblem();
+  const gpu = await hasGpu();
+  const noGpu = gpuProblem(gpu);
   return {
-    gpu: !noGpu,
+    gpu,
+    gpuForCohere: !noGpu,
     noGpu,
     phone: isPhone(),
     // These can change while the page is open.
@@ -142,21 +151,30 @@ export function rememberSpeed(id: PlanId, milliseconds: number, enough: boolean)
 }
 
 /** The computer may only have been busy. */
-export const forgetSpeeds = () => localStorage.removeItem(TOO_SLOW);
+export function forgetSpeeds(model: Model): void {
+  const others = Object.entries(slowModels()).filter(([id]) => (id.startsWith('tiny') ? 'tiny' : 'cohere') !== model);
+  localStorage.setItem(TOO_SLOW, JSON.stringify(Object.fromEntries(others)));
+}
 
-async function gpuProblem(): Promise<string | undefined> {
-  if (!isSecureContext) return 'Browsers only let https:// pages and localhost use the GPU.';
-  // The runtime waits for the GPU with JavaScript Promise Integration: Chrome 137, Firefox 153, Safari 27.
-  // The build for older browsers is much larger and has crashed iPhones, so those use the CPU.
-  if (!navigator.gpu || !('Suspending' in WebAssembly)) {
-    return 'This browser cannot use your GPU for this. Try updating it, or the newest Chrome or Edge.';
-  }
+async function hasGpu(): Promise<boolean> {
+  if (!isSecureContext || !navigator.gpu) return false;
   const adapter = await Promise.race([
     navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null),
     new Promise<null>((resolve) => setTimeout(resolve, 5000, null)), // some drivers never answer
   ]);
   // A "fallback adapter" imitates a GPU on the CPU, which is slower than WebAssembly.
-  if (adapter && !adapter.info.isFallbackAdapter) return undefined;
+  return !!adapter && !adapter.info?.isFallbackAdapter;
+}
+
+/** Why Cohere's model cannot use the GPU. */
+function gpuProblem(hasGpu: boolean): string | undefined {
+  if (!isSecureContext) return 'Browsers only let https:// pages and localhost use the GPU.';
+  // Its runtime waits for the GPU with JavaScript Promise Integration: Chrome 137, Firefox 153, Safari 27.
+  // The build for older browsers is much larger and has crashed iPhones, so those use the CPU.
+  if (!navigator.gpu || !('Suspending' in WebAssembly)) {
+    return 'This browser cannot use your GPU for this. Try updating it, or the newest Chrome or Edge.';
+  }
+  if (hasGpu) return undefined;
   return (
     'The browser found no GPU that it can use. Check that graphics acceleration is turned on in its settings. ' +
     'On Linux, it may not support yours yet.'

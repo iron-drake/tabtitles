@@ -64,8 +64,11 @@ room keeps its languages. If you want others, create a new one.
 
 - **Listen to what the model heard:** press ▶ next to one of your own captions. It plays exactly the sound that the
   model was given. Only this page has it, and only for your last 50 captions in each language.
-- **Try another microphone.** If your computer has several, there is a list at the bottom of the room. Many Bluetooth
-  headphones switch to telephone quality as soon as their microphone is on. The page notices that and says so.
+- **Try another microphone.** At the bottom of the room is the one in use, in a list with all others that your browser
+  knows. Many Bluetooth headphones switch to telephone quality as soon as their microphone is on. The page notices that
+  and says so.
+- **If names or jargon are wrong,** put them on the list of the room, with the button "Names and terms". That helps
+  from the next sentence on. See [names and terms](#names-and-terms).
 - **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
   that knows both languages. If not, the app says why, there or on the page where you join. Phones get TinyASR,
   unless you pick another one.
@@ -108,9 +111,9 @@ docker run -d -p 127.0.0.1:6379:6379 valkey/valkey valkey-server --save "" --app
 REDIS_URL=redis://localhost:6379 npm start    # in PowerShell: $env:REDIS_URL='redis://localhost:6379'; npm start
 ```
 
-- It holds the ids of rooms for at least 7 days after their last use, and the last 200 captions of a room for at most 10
-  minutes after the last person has left. Captions, names and languages are encrypted there too. With the options above
-  it does not write anything to its disk.
+- It holds the ids of rooms for at least 7 days after their last use, with their lists of names and terms, and the last
+  200 captions of a room for at most 10 minutes after the last person has left. Captions, names, languages and lists are
+  encrypted there too. With the options above it does not write anything to its disk.
 - If it does not answer, live captions go on without it.
 - It is a copy for restarts. It does not connect several servers.
 
@@ -138,11 +141,11 @@ microphone → voice detector → speech model → text ── encrypted ──�
 The browser of whoever creates a room makes up its code, such as `k7mq-x2fp-9rtd`. Invite links have it after the `#`,
 which browsers do not send to servers. From the code, each browser calculates two things: an id, which tells the server
 which room it is, and a key, which stays in the browser. (PBKDF2 with 600 000 rounds, then HKDF. The code cannot be
-calculated back from the id, and trying all codes is out of reach.) Captions, translations, names and the two languages
-are encrypted with that key (AES-GCM), also in the server's memory and in Redis.
+calculated back from the id, and trying all codes is out of reach.) Captions, translations, names, the two languages and
+the list of terms are encrypted with that key (AES-GCM), also in the server's memory and in Redis.
 
-The server still sees the IP addresses, how many people are in a room, whose microphone is on, when captions are sent,
-and roughly how long they are.
+The server still sees the IP addresses, how many people are in a room, whose microphone is on, when captions are sent or
+the list is changed, and roughly how long they are.
 
 There is one limit, which all encrypted web apps share: the page itself comes from the server too. Somebody who controls
 the server could change the page so that it gives the key away. So this protects against anybody who reads the traffic,
@@ -156,6 +159,8 @@ traffic can read it.
 |---|---|---|
 | Computer | Cohere Transcribe 2 Nano (264 MB), on the GPU if possible, or TinyASR if that is too slow | TinyASR |
 | Phone | TinyASR | TinyASR |
+
+TinyASR also uses the GPU if there is one that calculates correctly, and otherwise the CPU.
 
 Cohere's model knows English, Arabic, Chinese, Dutch, French, German, Greek, Italian, Japanese, Korean, Polish,
 Portuguese, Spanish and Vietnamese. It has two parts. The encoder analyses the sound, which is one large matrix job. The
@@ -173,8 +178,14 @@ next time.
 
 [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram consists of small models for a few languages each, and a
 detector that hears which language it is. The browser loads what the room needs: 76 MB for English and Japanese, 37 MB
-for English and Russian. All of it runs on the CPU, and still a phrase of 3 seconds takes only half a second on a small
-computer (Intel N300).
+for English and Russian. Its encoder, which does two thirds of the work, runs on the GPU. That code was written for this
+app and has [its own repository](https://github.com/iron-drake/tinyasr-webgpu-encoder) with measurements. The rest of it
+always runs on the CPU, and without a GPU all of it does. Even then, a phrase of 3 seconds takes only half a second on a
+small computer (Intel N300). On an iPhone 15 Pro Max, 12 seconds of Japanese take 0.3 s with its GPU and 0.6 s without.
+While somebody is still talking, TinyASR writes with half the effort, because that text will soon be replaced.
+
+Some GPU drivers calculate wrongly without an error. So before a model is used, its encoder listens to a test clip, and
+the result has to be the same as on the CPU, up to rounding.
 
 Share of wrong words in a small test with the usual version, so take it as a rough guide (for Japanese: wrong
 characters):
@@ -199,9 +210,51 @@ Phones have little memory, so there the translator is only loaded after the spee
 closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on in
 that tab.
 
+### Names and terms
+
+Whoever creates a room can list names, products and jargon that people will probably use, one per line:
+
+```
+Kubernetes
+Tabtitles
+CS2
+```
+
+The list belongs to the room. Everyone in it can change it at any time with the button "Names and terms", also while
+somebody is talking. It then helps from the next sentence on, whoever says it. Several people can edit it at once.
+
+It also grows from room to room: the browser of whoever created the room keeps the list for the next one, with
+everything that others have added. What others delete stays in there, so that nobody can empty it by accident. The
+browsers of the others keep nothing.
+
+Both speech models find clearly more of these terms. In recordings that were not used to choose the settings:
+
+| | Cohere, without a list | with it | TinyASR, without a list | with it |
+|---|---|---|---|---|
+| Names and terms in English business calls | 59 % | 82 % | 42 % | 77 % |
+| Japanese news | 74 % | 94 % | 58 % | 92 % |
+| English terms of Japanese developers | 35 % | 88 % | 23 % | 77 % |
+
+TinyASR listens for the terms while it writes. Cohere's model cannot be told what to expect, so the app takes a second
+look at what it has written (`src/speech/second-look.ts`). If some words sound like a term, or if the model would almost
+have written the term by itself, it is asked how likely it finds the sentence with the term. So "Hefty Pay" becomes
+"HepsiPay", but only if that fits what was said. In Japanese, both models often write English terms in katakana. The app
+turns them back if they sound like a term: ウェブフック becomes "Webhook".
+
+Names that nobody says do little harm with Cohere's model: with 40 of them, a wrong one appeared once in 48 minutes of
+calls, and three times in 47 minutes of Japanese news. With TinyASR, that is about every two minutes. A long list has
+its price, though: with 400 terms instead of about 20, Cohere's model found 82 % instead of 84 % of the names in some
+calls, and wrote one more wrong one every 2.5 minutes. TinyASR finds 68 % in the calls with 200 terms. So a room takes
+the newest 300. Ordinary words that sound like a term can also turn into it, such as データ into "Dota".
+
+Because anyone in a room can change the list, and it has an effect in the browsers of the others, only names get into
+it: up to 50 characters each, letters and digits of any script, and a few signs, such as those in "C++" or "AT&T". Every
+browser checks that, also for a list that it gets from somebody else.
+
 ### If your GPU is not used
 
-This is about Cohere's model on computers. TinyASR, which phones get, does not use the GPU.
+This is about Cohere's model on computers. TinyASR, which phones get, needs less of the browser: any version with WebGPU
+will do, such as Safari 26.
 
 The page where you join says why. For the GPU, the app needs Chrome or Edge 137, Firefox 153 or Safari 27, or newer, and
 the browser has to offer WebGPU on your system. As of December 2026:
@@ -241,14 +294,17 @@ has the current state.
 | `src/main.ts`, `src/transcript.ts`, `src/playback.ts` | The page |
 | `src/room-client.ts`, `shared/protocol.ts` | The connection to the server, and its messages |
 | `src/room-keys.ts` | Room codes, and the encryption |
+| `src/term-list.ts` | Puts the changes of several people to the list of terms together |
 | `src/speech/captioner.ts` | Microphone in, captions out |
 | `src/speech/plans.ts`, `src/speech/crashes.ts` | Which model runs on which device |
+| `src/speech/second-look.ts`, `src/speech/sounds.ts` | Finds the terms that a model has misheard |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
 | `src/translate/` | The translators: the browser's own, and Firefox's |
 | `src/steady-fetch.ts`, `src/speech/pieces.ts` | Downloads that go on after an interruption, or after a crash |
 | `src/speech/firefox-gpu.ts` | Works around a delay of 100 ms in Firefox up to version 163 |
 | `tools/merge-steps.ts` | Makes the files in `src/speech/cohere`, which say how Cohere's model computes, so that browsers run it faster |
+| `src/speech/tinyasr/` | TinyASR's encoder on the GPU, and the list of terms. The same files as in [tinyasr-webgpu-encoder](https://github.com/iron-drake/tinyasr-webgpu-encoder) |
 | `tools/tinyasr/` | Made TinyASR's engine: its source code, our changes to it, and a script that builds it |
 | `server/` | The relay with its rooms, their copy in Redis, and the web server for the built page |
 

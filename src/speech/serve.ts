@@ -9,8 +9,17 @@ import selfTest from './self-test.wav?url';
 export type AsrRequest =
   /** Only Cohere's model has a decoder. If the rest of it uses the GPU, the decoder can still run on the CPU. */
   | { type: 'load'; plan: Plan; decoderOnCpu: boolean }
-  /** It is in one of these two languages. `before` is the one that they spoke last. */
-  | { type: 'transcribe'; audio: Float32Array; pair: Pair; before?: Language };
+  /** It is in one of these two languages. */
+  | ({ type: 'transcribe'; audio: Float32Array; pair: Pair } & Circumstances);
+/** What helps to write something down. */
+export interface Circumstances {
+  /** The language that they spoke last. */
+  before?: Language;
+  /** They are still talking, so the text will soon be replaced. Better now than perfect. */
+  draft: boolean;
+  /** Names and terms that they will probably use, as they have typed them. */
+  terms: string;
+}
 export interface Transcript {
   text: string;
   /** Which of the two languages it is. If it is not `clear`, more speech may change that. */
@@ -31,9 +40,9 @@ export type AsrResponse =
 
 export interface SpeechModel {
   load(plan: Plan, decoderOnCpu: boolean): Promise<void>;
-  transcribe(audio: Float32Array, pair: Pair, before?: Language): Transcript | Promise<Transcript>;
+  transcribe(audio: Float32Array, pair: Pair, circumstances: Circumstances): Transcript | Promise<Transcript>;
   /** Transcribes a clip that says "And so, my fellow Americans". Throws if that goes wrong. May return the pace. */
-  test(clip: Float32Array): void | Promise<number>;
+  test(clip: Float32Array): Promise<number | void>;
 }
 
 export const reply = (message: AsrResponse) => self.postMessage(message);
@@ -54,7 +63,7 @@ export function serve(model: SpeechModel): void {
   self.onmessage = async ({ data }: MessageEvent<AsrRequest>) => {
     try {
       if (data.type === 'load') reply({ type: 'ready', ...(await start(model, data.plan, data.decoderOnCpu)) });
-      else reply({ type: 'text', ...(await model.transcribe(data.audio, data.pair, data.before)) });
+      else reply({ type: 'text', ...(await model.transcribe(data.audio, data.pair, data)) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       reply({ type: 'error', message, unreachable: error instanceof Unreachable });

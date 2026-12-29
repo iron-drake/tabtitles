@@ -7,6 +7,7 @@
 // - a bias that is added to a matrix product, which that step could do itself.
 // The decoder also sends one number to the GPU only to convert it there, and then waits for it, for every word.
 // The encoder also computes word times, which the app does not need.
+// The decoder only gives its opinion on the next word, and the app sometimes needs it for a whole text.
 //
 //   node tools/merge-steps.ts encoder_model_q4f16.onnx src/speech/cohere/small-encoder.onnx
 //   node tools/merge-steps.ts decoder_model_merged_q4f16.onnx src/speech/cohere/small-decoder-gpu.onnx
@@ -107,6 +108,12 @@ for (const comparison of steps.filter(({ op }) => op === 'Equal')) {
   merged.set(product, { inputs, raw: Buffer.concat([constant(zero, 0), step('Where', [...inputs, zero], result)]) });
 }
 
+// The decoder leaves out everything but the last position before it says which word comes next. The app also asks it about
+// whole texts (src/speech/second-look.ts), so it has to keep all of them.
+let last = maker.get('logits');
+while (last && last.op !== 'Slice') last = maker.get(last.inputs.find((name) => maker.has(name) && !weights.has(name))!);
+if (last) merged.set(last, { inputs: [last.inputs[0]!], raw: step('Identity', [last.inputs[0]!], last.outputs[0]!) });
+
 // Keep what the results need, in the same order.
 const inputsOf = (each: Step) => merged.get(each)?.inputs ?? each.inputs;
 const isWanted = (result: string) => !result.startsWith('word_');
@@ -126,5 +133,5 @@ const kept = parts.filter((part) => {
 const plan = steps.filter((each) => needed.has(each)).map((each) => merged.get(each)?.raw ?? each.raw);
 const contents = Buffer.concat([...plan, ...kept.map((part) => part.raw)]);
 writeFileSync(output, Buffer.concat(model.map((field) => (field === graph ? block(GRAPH, contents) : field.raw))));
-const conversions = merged.size - norms - products;
+const conversions = merged.size - norms - products - (last ? 1 : 0);
 console.log(`${steps.length} steps became ${plan.length}: merged ${norms} normalisations and ${products} additions, avoided ${conversions} conversions.`);

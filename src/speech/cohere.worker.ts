@@ -2,7 +2,7 @@
 
 import {
   LogitsProcessorList, Tensor, env, pipeline,
-  type AutomaticSpeechRecognitionPipeline, type CohereAsrV2Processor,
+  type AutomaticSpeechRecognitionPipeline, type CohereAsrV2Processor, type DynamicCache,
 } from '@huggingface/transformers';
 import cpuModule from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import cpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
@@ -12,6 +12,7 @@ import type { Language, Pair } from '../../shared/languages.ts';
 import { canTellApart, languageOf } from '../languages.ts';
 import { asScript, steadyFetch } from '../steady-fetch.ts';
 import { cleanText } from './clean-text.ts';
+import { CohereReader } from './cohere-reader.ts';
 import largeDecoderGpu from './cohere/large-decoder-gpu.onnx?url';
 import largeEncoderGpu from './cohere/large-encoder-gpu.onnx?url';
 import smallDecoderCpu from './cohere/small-decoder-cpu.onnx?url';
@@ -21,8 +22,11 @@ import { keepFirefoxLooking } from './firefox-gpu.ts';
 import { Guard } from './guard.ts';
 import { LargeFiles, type LargeFile } from './pieces.ts';
 import type { Plan } from './plans.ts';
+import { lookAgain } from './second-look.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
-import { fromHuggingFace, loadOurs, reply, serve, working, type Transcript } from './serve.ts';
+import { fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
+import { fromKatakana } from './sounds.ts';
+import { formsOf, parseTerms, rewrite } from './tinyasr/terms.ts';
 
 const REPOSITORY = 'onnx-community/cohere-transcribe-2.0-nano-ONNX';
 /** Pinned to a commit so that the model cannot change under us. */
@@ -88,6 +92,7 @@ async function load({ usesGpu }: Plan, decoderOnCpu: boolean): Promise<void> {
   env.remotePathTemplate = `{model}/resolve/${REVISION}/`;
 
   const processors = { encoder: usesGpu ? 'gpu' : 'cpu', decoder: usesGpu && !decoderOnCpu ? 'gpu' : 'cpu' } as const;
+  decoder = processors.decoder;
   await useOurFiles(processors);
 
   const device = { gpu: 'webgpu', cpu: 'wasm' } as const;
@@ -134,16 +139,32 @@ async function forgetWholeFiles(cache: Cache | undefined): Promise<void> {
   for (const request of (await cache?.keys()) ?? []) if (request.url.endsWith('.onnx_data')) await cache!.delete(request);
 }
 
+/** How many places in a text to look at again for the terms. Drafts will soon be replaced, and for a CPU this is a lot of work. */
+const GUESSES = { draft: { gpu: 4, cpu: 0 }, final: { gpu: 10, cpu: 6 } };
+/** What runs the part of the model that writes. */
+let decoder: 'gpu' | 'cpu';
+
 /** People rarely change their language from one sentence to the next, so the other one has to be this much more likely. */
 const HABIT = 2;
 /** Below this, more speech may still show that it is the other one. */
 const CLEAR = 3;
 
-async function transcribe(audio: Float32Array, pair: Pair, before?: Language): Promise<Transcript> {
-  return (await write(audio, pair, before)).transcript;
+async function transcribe(audio: Float32Array, pair: Pair, { before, draft, terms }: Circumstances): Promise<Transcript> {
+  const { transcript: { text, heard }, reader } = await write(audio, pair, before);
+  try {
+    const list = parseTerms(terms);
+    const guesses = draft ? GUESSES.draft[decoder] : GUESSES.final[decoder];
+    const better = await lookAgain(text, list, heard.language, reader, guesses);
+    const spelled = heard.language === 'ja' ? fromKatakana(better, list.map(({ written }) => written)) : better;
+    // The model is good with capitals, so if it writes "will" and not "Will", that is what it means.
+    return { text: rewrite(spelled, list, heard.language, list.flatMap(formsOf)).map(({ text }) => text).join(''), heard };
+  } finally {
+    reader.dispose();
+  }
 }
 
-async function write(audio: Float32Array, pair: Pair, before?: Language): Promise<{ transcript: Transcript; pace: number }> {
+/** Writes down what it hears. The reader can then tell how likely the model finds other texts for the same sound. */
+async function write(audio: Float32Array, pair: Pair, before?: Language): Promise<{ transcript: Transcript; pace: number; reader: CohereReader }> {
   const { model, tokenizer, processor } = recognize;
   const endOfText = model.generation_config!.eos_token_id as number;
   // The model can name the language before it writes the text. In 116 sentences in 9 languages with the same letters, it
@@ -159,20 +180,29 @@ async function write(audio: Float32Array, pair: Pair, before?: Language): Promis
   // Room for fast talkers, but an end to it if something goes wrong. Greek needs two to three times as many
   // tokens per second as the other languages.
   const tokensPerSecond = pair.includes('el') ? 30 : 12;
-  const { text } = await recognize(audio, {
+  const { input_features } = await processor(audio);
+  const sound = await CohereReader.listen(model, input_features);
+  const { sequences, past_key_values } = (await model.generate({
+    input_features,
+    encoder_outputs: sound,
     decoder_input_ids: new Tensor('int64', prompt.map(BigInt), [1, prompt.length]),
     max_new_tokens: Math.ceil((audio.length / SAMPLE_RATE) * tokensPerSecond) + 13,
     logits_processor: processors,
-  });
+    return_dict_in_generate: true,
+  })) as { sequences: Tensor; past_key_values: DynamicCache };
+  const written = (sequences.tolist() as bigint[][])[0]!;
+  const text = tokenizer.decode(written, { skip_special_tokens: true }).trim();
+  const reader = new CohereReader(recognize, sound, written, prompt.length + (isNamed ? 1 : 0), past_key_values);
   const heard = isNamed
     ? { language: pair[guard.lead < 0 ? 1 : 0], clear: Math.abs(guard.lead) > CLEAR }
     : { language: languageOf(text, pair), clear: true };
-  return { transcript: { text: guard.invented ? '' : cleanText(text), heard }, pace: guard.pace };
+  return { transcript: { text: guard.invented ? '' : cleanText(text), heard }, pace: guard.pace, reader };
 }
 
 /** Some GPU drivers compute wrong results without reporting an error. */
 async function test(clip: Float32Array): Promise<number> {
-  const { transcript: { text }, pace } = await write(clip, ['en', 'ja']);
+  const { transcript: { text }, pace, reader } = await write(clip, ['en', 'ja']);
+  reader.dispose();
   if (!/fellow americans/i.test(text)) throw new Error(`the self-test failed: it heard "${text}".`);
   return pace;
 }

@@ -1,5 +1,6 @@
 // Connection to the relay server. Reconnects by itself, and makes sure that finished captions
-// spoken during an outage still arrive. Encrypts what the server passes on, and checks what others have sent.
+// spoken during an outage still arrive, and changes to the list of terms. Encrypts what the server passes on, and checks
+// what others have sent.
 
 import { isLanguage, isPair, type Pair } from '../shared/languages.ts';
 import {
@@ -18,11 +19,14 @@ import {
   type ServerMessage,
 } from '../shared/protocol.ts';
 import { newCode, roomKeys, type RoomKeys } from './room-keys.ts';
+import { isSameList, merge, newestTerms, tidyTerms } from './term-list.ts';
 
 export interface RoomEvents {
   welcome(room: { you: string; languages: Pair; people: Person[]; captions: Caption[] }): void;
   people(people: Person[]): void;
   caption(caption: Caption): void;
+  /** The list of names and terms, with what people here and elsewhere have changed. */
+  terms(terms: string[]): void;
   /** `ended` explains why there will be no further attempts. */
   offline(ended?: string): void;
 }
@@ -31,6 +35,8 @@ export interface RoomEvents {
 const SILENCE_MS = 45_000;
 /** Nobody waits longer than this in front of a button. */
 const ANSWER_MS = 5000;
+/** Somebody who has not typed for so long has probably finished a word. */
+const TYPING_MS = 1000;
 
 const ENDED: Record<number, string> = {
   [CLOSE.REPLACED]: 'You joined this room in another tab.',
@@ -55,10 +61,15 @@ export interface FoundRoom {
 }
 
 /** Opens a new room. Rejects with a message for people. */
-export async function createRoom(languages: Pair): Promise<FoundRoom> {
+export async function createRoom(languages: Pair, terms: readonly string[] = []): Promise<FoundRoom> {
   const code = newCode();
   const { id, seal } = await roomKeys(code);
-  await ask({ type: 'create', room: id, languages: await seal(languages, PURPOSE.languages) });
+  await ask({
+    type: 'create',
+    room: id,
+    languages: await seal(languages, PURPOSE.languages),
+    terms: terms.length ? await seal(newestTerms(terms), PURPOSE.terms) : undefined,
+  });
   return { code, languages };
 }
 
@@ -105,6 +116,12 @@ export class RoomClient {
   #mic: MicState = 'off';
   /** Finished captions that the server has not sent back yet. */
   #unconfirmed = new Map<string, OwnCaption>();
+  /** The list of terms as people want it here, and as everyone has it. */
+  #terms: string[] = [];
+  #shared: { terms: string[]; edits: number } = { terms: [], edits: 0 };
+  #typing: ReturnType<typeof setTimeout> | undefined;
+  /** Until there is an answer, nobody knows what the next change would be made from. */
+  #isChanging = false;
   /** Encrypting and decrypting take a moment each, but everything has to stay in order. */
   #outgoing = Promise.resolve();
   #incoming = Promise.resolve();
@@ -135,7 +152,16 @@ export class RoomClient {
     this.#send({ type: 'mic', mic });
   }
 
+  /** Changes the list for everyone, a moment after somebody has stopped typing, or right away if that is certain. */
+  terms(terms: string[], isTyping: boolean): void {
+    this.#terms = newestTerms(terms);
+    clearTimeout(this.#typing);
+    if (isTyping) this.#typing = setTimeout(this.#sendTerms, TYPING_MS);
+    else this.#sendTerms();
+  }
+
   leave(): void {
+    this.terms(this.#terms, false);
     removeEventListener('online', this.#reconnectNow);
     clearTimeout(this.#timer);
     const socket = this.#socket;
@@ -152,6 +178,7 @@ export class RoomClient {
     const socket = connect();
     this.#socket = socket;
     this.#welcomed = false;
+    this.#isChanging = false;
     this.#expectMessage();
     socket.onopen = () => {
       const token = sessionStorage.getItem(this.#tokenKey) ?? undefined;
@@ -161,6 +188,7 @@ export class RoomClient {
         name: await seal(this.#name, PURPOSE.name),
         token,
         languages: await seal(this.#languages, PURPOSE.languages),
+        terms: this.#terms.length ? await seal(this.#terms, PURPOSE.terms) : undefined,
       }));
     };
     socket.onmessage = ({ data }) => {
@@ -191,7 +219,18 @@ export class RoomClient {
         if (!isPair(languages)) return () => this.#lost(NEWER_ROOM);
         const people = await readPeople(message.people, keys);
         const captions = await Promise.all(message.captions.map((caption) => readCaption(caption, keys)));
-        return () => this.#welcome({ ...message, languages, people, captions: captions.filter((caption) => !!caption) });
+        const terms = await readTerms(message.terms, keys);
+        return () => {
+          this.#welcome({ ...message, languages, people, captions: captions.filter((caption) => !!caption) });
+          // No list at all does not mean that somebody has deleted ours. After a restart of the server, the first one to
+          // come back may not have known it.
+          if (!terms) this.#shared.terms = [];
+          this.#follow(terms ?? [], message.edits);
+        };
+      }
+      case 'terms': {
+        const terms = await readTerms(message.terms, keys);
+        return () => this.#follow(terms ?? this.#shared.terms, message.edits);
       }
       case 'people': {
         const people = await readPeople(message.people, keys);
@@ -227,6 +266,24 @@ export class RoomClient {
     if (this.#mic !== 'off') this.#send({ type: 'mic', mic: this.#mic });
     for (const caption of this.#unconfirmed.values()) this.#sendCaption(caption);
   }
+
+  /** The list has been changed, here or by somebody else. If both, it puts that together, and sends it again. */
+  #follow(terms: string[], edits: number): void {
+    this.#terms = newestTerms(merge(this.#shared.terms, this.#terms, terms));
+    this.#shared = { terms, edits };
+    this.#isChanging = false;
+    this.#events.terms(this.#terms);
+    this.#typing ??= setTimeout(this.#sendTerms, TYPING_MS); // not right away, or two people could go on like this for ever
+  }
+
+  #sendTerms = (): void => {
+    this.#typing = undefined;
+    const terms = this.#terms;
+    const { edits } = this.#shared;
+    if (!this.#welcomed || this.#isChanging || isSameList(terms, this.#shared.terms)) return;
+    this.#isChanging = true;
+    this.#send(async ({ seal }) => ({ type: 'terms', terms: await seal(terms, PURPOSE.terms), edits }));
+  };
 
   #confirm({ id, speaker, text, final, translation }: Caption): void {
     const ours = this.#unconfirmed.get(id);
@@ -288,6 +345,12 @@ async function readCaption({ content, ...caption }: SealedCaption, { open }: Roo
     translation: clean(said.translation, LIMITS.text) || undefined,
     at: isTime(said.at) ? said.at : undefined,
   };
+}
+
+/** Undefined if there is no list, or none that was made in this room. */
+async function readTerms(terms: string | undefined, { open }: RoomKeys): Promise<string[] | undefined> {
+  const list = terms && (await open(terms, PURPOSE.terms));
+  return list ? newestTerms(tidyTerms(list)) : undefined;
 }
 
 /** Or `Date` throws. */
