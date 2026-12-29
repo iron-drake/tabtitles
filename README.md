@@ -86,9 +86,9 @@ a room, and send the others the invite link, or tell them the address and the co
 For something permanent, the `Dockerfile` runs on any host that keeps a container running and supports WebSockets, such
 as Render or Fly.io. Set `PORT` if the host wants something other than 3000. Run exactly **one** instance (on Fly.io:
 `fly launch --ha=false --auto-stop=off`), because people on different ones would not see each other. It takes up to 30
-people in a room, 500 connections and 1000 rooms, and after 60 new rooms at once only 10 more a minute. (Without Redis,
-invite links to rooms that the server does not know do not count, because they have to work after a restart.) These
-numbers are at the top of `server/rooms.ts` and in `server/index.ts`.
+people in a room, 500 connections and 1000 rooms, and after 60 new rooms at once only 10 more a minute. (Without
+Redis, rooms that come back after a restart do not count, because they all come at once.) These numbers are at the top
+of `server/rooms.ts` and in `server/index.ts`.
 
 The page tells search engines and link previews that its address is `https://tabtitles.com`. If yours is another one, tell
 the build: `SITE_URL=https://example.org npm run build`, or `docker build --build-arg SITE_URL=https://example.org .`.
@@ -96,9 +96,9 @@ Search engines never see rooms, because the part of a link after the `#` is not 
 
 ### Keep the rooms when the server restarts
 
-By default, rooms are only in the memory of the server. Invite links go on working after a restart, because they contain
-the languages, but the captions are gone, and so are codes that somebody wants to type. To keep them, set `REDIS_URL` to
-a Redis or anything compatible, such as Valkey. `compose.yaml` already does that. By hand:
+By default, rooms are only in the memory of the server. After a restart, whoever still has a room open can go on, but
+the captions are gone, and links and codes only work again once one of these people is back. To keep everything, set
+`REDIS_URL` to a Redis or anything compatible, such as Valkey. `compose.yaml` already does that. By hand:
 
 ```sh
 docker run -d -p 127.0.0.1:6379:6379 valkey/valkey valkey-server --save "" --appendonly no
