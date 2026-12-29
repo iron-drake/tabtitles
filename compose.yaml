@@ -8,7 +8,8 @@ name: tabtitles
 
 services:
   web:
-    build: .
+    image: ghcr.io/iron-drake/tabtitles:main # what GitHub builds from the main branch
+    build: . # with --build, from this folder instead
     restart: unless-stopped
     environment:
       PORT: 8080
