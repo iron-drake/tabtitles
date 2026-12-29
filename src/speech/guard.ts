@@ -1,5 +1,5 @@
-// Watches Cohere's model write, and notes how sure it is of every word. It always writes something: given a cough or a
-// closing door, for example "Yeah.".
+// Watches Cohere's model write. If it names the language first, this only leaves it the two of the room. Then this notes
+// how sure it is of every word. It always writes something: given a cough or a closing door, for example "Yeah.".
 
 import { LogitsProcessor, type Tensor } from '@huggingface/transformers';
 import { isLooping } from './clean-text.ts';
@@ -12,7 +12,10 @@ import { isLooping } from './clean-text.ts';
 const LIMIT = -0.4;
 
 export class Guard extends LogitsProcessor {
+  /** By how much the first language is more likely than the second one, if it names them. */
+  lead: number;
   #endOfText: number;
+  #languages: readonly [number, number] | undefined;
   /** Log-probability of each token it chose: 0 is certain, below -2 is a guess. */
   #sureness: number[] = [];
   /** It was stopped because it kept repeating itself. */
@@ -22,9 +25,12 @@ export class Guard extends LogitsProcessor {
   /** How long it takes to choose one token, in milliseconds. */
   pace = 0;
 
-  constructor(endOfText: number) {
+  /** With the tokens for the end and, if it names one, for the two languages. `lead` already speaks for the first one. */
+  constructor(endOfText: number, languages?: readonly [number, number], lead = 0) {
     super();
     this.#endOfText = endOfText;
+    this.#languages = languages;
+    this.lead = lead;
   }
 
   /** Whether the text is probably made up. */
@@ -36,11 +42,17 @@ export class Guard extends LogitsProcessor {
 
   /** Called before each token is chosen, with a score for every token in the vocabulary. */
   override _call([written]: bigint[][], candidates: Tensor): Tensor {
+    const scores = candidates.data as Float32Array;
     // The first one takes longer, because the model also reads the whole sound then.
     if (this.#steps) this.pace = (performance.now() - this.#startedAt) / this.#steps;
     else this.#startedAt = performance.now();
-    this.#steps++;
-    const scores = candidates.data as Float32Array;
+    if (!this.#steps++ && this.#languages) {
+      const [one, other] = this.#languages;
+      this.lead += scores[one]! - scores[other]!;
+      scores.fill(-Infinity);
+      scores[this.lead < 0 ? other : one] = 0;
+      return candidates;
+    }
     if (isLooping(written!)) {
       this.#looping = true;
       scores.fill(-Infinity);

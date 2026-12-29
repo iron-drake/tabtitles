@@ -1,11 +1,15 @@
 // Runs Cohere's speech model. For anyone who can run it, it makes the fewest mistakes.
 
-import { LogitsProcessorList, env, pipeline, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers';
+import {
+  LogitsProcessorList, Tensor, env, pipeline,
+  type AutomaticSpeechRecognitionPipeline, type CohereAsrV2Processor,
+} from '@huggingface/transformers';
 import cpuModule from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import cpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import gpuModule from 'onnxruntime-web/ort-wasm-simd-threaded.jspi.mjs?url';
 import gpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm?url';
-import type { Pair } from '../../shared/languages.ts';
+import type { Language, Pair } from '../../shared/languages.ts';
+import { canTellApart, languageOf } from '../languages.ts';
 import { asScript, steadyFetch } from '../steady-fetch.ts';
 import { cleanText } from './clean-text.ts';
 import largeDecoderGpu from './cohere/large-decoder-gpu.onnx?url';
@@ -130,26 +134,40 @@ async function forgetWholeFiles(cache: Cache | undefined): Promise<void> {
   for (const request of (await cache?.keys()) ?? []) if (request.url.endsWith('.onnx_data')) await cache!.delete(request);
 }
 
-/**
- * It finds out by itself which language it is, if nobody mentions one, but it does not say so. The pair is only for the
- * length of the text.
- */
-async function transcribe(audio: Float32Array, pair: Pair): Promise<Transcript> {
-  return (await write(audio, pair)).transcript;
+/** People rarely change their language from one sentence to the next, so the other one has to be this much more likely. */
+const HABIT = 2;
+/** Below this, more speech may still show that it is the other one. */
+const CLEAR = 3;
+
+async function transcribe(audio: Float32Array, pair: Pair, before?: Language): Promise<Transcript> {
+  return (await write(audio, pair, before)).transcript;
 }
 
-async function write(audio: Float32Array, pair: Pair): Promise<{ transcript: Transcript; pace: number }> {
+async function write(audio: Float32Array, pair: Pair, before?: Language): Promise<{ transcript: Transcript; pace: number }> {
+  const { model, tokenizer, processor } = recognize;
+  const endOfText = model.generation_config!.eos_token_id as number;
+  // The model can name the language before it writes the text. In 116 sentences in 9 languages with the same letters, it
+  // never took one for another. For a short "Yeah." it can be wrong, but not its text. So where the letters show it, they do.
+  const isNamed = !canTellApart(pair);
+  const languages = pair.map((language) => tokenizer.convert_tokens_to_ids(`<|${language}|>`)) as [number, number];
+  const habit = before === pair[0] ? HABIT : before === pair[1] ? -HABIT : 0;
+  const guard = isNamed ? new Guard(endOfText, languages, habit) : new Guard(endOfText);
+  const processors = new LogitsProcessorList(); // a new one every time, because the library adds to it
+  processors.push(guard);
+  // Usually it ends with "some language". Without that, the language is the first thing that the model writes.
+  const prompt = (processor as CohereAsrV2Processor).get_decoder_prompt_ids().slice(0, isNamed ? -1 : undefined);
   // Room for fast talkers, but an end to it if something goes wrong. Greek needs two to three times as many
   // tokens per second as the other languages.
   const tokensPerSecond = pair.includes('el') ? 30 : 12;
-  const guard = new Guard(recognize.model.generation_config!.eos_token_id as number);
-  const processors = new LogitsProcessorList(); // a new one every time, because the library adds to it
-  processors.push(guard);
   const { text } = await recognize(audio, {
-    max_new_tokens: Math.ceil((audio.length / SAMPLE_RATE) * tokensPerSecond) + 12,
+    decoder_input_ids: new Tensor('int64', prompt.map(BigInt), [1, prompt.length]),
+    max_new_tokens: Math.ceil((audio.length / SAMPLE_RATE) * tokensPerSecond) + 13,
     logits_processor: processors,
   });
-  return { transcript: { text: guard.invented ? '' : cleanText(text) }, pace: guard.pace };
+  const heard = isNamed
+    ? { language: pair[guard.lead < 0 ? 1 : 0], clear: Math.abs(guard.lead) > CLEAR }
+    : { language: languageOf(text, pair), clear: true };
+  return { transcript: { text: guard.invented ? '' : cleanText(text), heard }, pace: guard.pace };
 }
 
 /** Some GPU drivers compute wrong results without reporting an error. */

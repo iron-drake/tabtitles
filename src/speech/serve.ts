@@ -13,8 +13,8 @@ export type AsrRequest =
   | { type: 'transcribe'; audio: Float32Array; pair: Pair; before?: Language };
 export interface Transcript {
   text: string;
-  /** Which of the two languages it is, from models that say so. If it is not `clear`, more speech may change that. */
-  heard?: { language: Language; clear: boolean };
+  /** Which of the two languages it is. If it is not `clear`, more speech may change that. */
+  heard: { language: Language; clear: boolean };
 }
 export type AsrResponse =
   | { type: 'progress'; loaded: number; total: number }

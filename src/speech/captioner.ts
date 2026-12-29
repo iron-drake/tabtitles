@@ -2,7 +2,6 @@
 // and switches to another model when the current one cannot run on this device.
 
 import type { Language, Pair } from '../../shared/languages.ts';
-import { languageOf } from '../languages.ts';
 import { Unreachable, loadFile } from '../steady-fetch.ts';
 import captureWorklet from './capture.worklet.ts?worker&url';
 import { endsSentence, withoutLastWord } from './clean-text.ts';
@@ -72,7 +71,7 @@ interface Session extends StartOptions {
   recognizer: Promise<Recognizer>;
   /** The line to the voice detector: frames of audio and news of unfinished sentences go in, utterances come back. */
   detector?: MessagePort;
-  /** The languages of unfinished utterances, if the model says which one it heard. */
+  /** The languages of unfinished utterances. */
   heard: Map<string, Transcript['heard']>;
   /** The language of their last sentence. */
   before?: Language;
@@ -111,7 +110,7 @@ export class Captioner {
     (job) => this.#decode(job),
     ({ session, utterance, number, audio, final, paused }, text) => {
       const heard = session.heard.get(utterance);
-      const lang = heard?.language ?? languageOf(text, session.pair);
+      const lang = heard?.language ?? session.pair[0]; // which does not matter without a text
       if (final) session.heard.delete(utterance);
       if (paused && !endsSentence(text, lang)) {
         session.detector!.postMessage({ utterance: number, samples: audio.length } satisfies MidSentence);
