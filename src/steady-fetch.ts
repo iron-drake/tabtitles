@@ -20,18 +20,21 @@ export type Sign = (trouble: boolean) => void;
 
 /**
  * Like fetch(), but if the connection breaks off, it goes on from there. For files that never change.
- * Rejects with `Unreachable`, also while the answer is being read.
+ * Rejects with `Unreachable`, also while the answer is being read. If there are already `have` bytes of a file of this
+ * `size`, the answer is only the rest of it.
  */
-export async function steadyFetch(url: string | URL, init: RequestInit = {}, sign: Sign = () => {}, pause = 1000): Promise<Response> {
+export async function steadyFetch(
+  url: string | URL, init: RequestInit = {}, sign: Sign = () => {}, pause = 1000, have = 0, size = 0,
+): Promise<Response> {
   const tries = new Tries(sign, pause);
   let request = new AbortController();
   /** Of the file, as it is after decompression. */
-  let received = 0;
+  let received = have;
   /** What to throw away, if the file has to be sent from the beginning. */
   let skip = 0;
   /** Zero if unknown. Smaller than what arrives, if the file is compressed on the way. */
-  let total = 0;
-  let canResume = false;
+  let total = size;
+  let canResume = have > 0;
 
   async function open(): Promise<Response> {
     for (;;) {
@@ -43,7 +46,8 @@ export async function steadyFetch(url: string | URL, init: RequestInit = {}, sig
         const response = await inTime(request, fetch(url, { ...init, headers, signal: request.signal }));
         if (response.status === 429 || response.status >= 500) throw new Error(`HTTP status ${response.status}`);
         tries.sign();
-        if (!received) return response;
+        const isFirst = received === have;
+        if (isFirst && (!have || response.status >= 400)) return response;
         if (response.headers.get('Content-Range') === `bytes ${received}-${total - 1}/${total}`) return response;
         canResume = false; // because it is compressed, or because this server does not know how
         skip = received;
@@ -57,9 +61,12 @@ export async function steadyFetch(url: string | URL, init: RequestInit = {}, sig
   }
 
   const response = await open();
-  if (response.status !== 200 || !response.body) return response;
-  total = Number(response.headers.get('Content-Length'));
-  canResume = total > 0;
+  if (response.status !== 200 && !(have && response.status === 206)) return response;
+  if (!response.body) return response;
+  if (!have) {
+    total = Number(response.headers.get('Content-Length'));
+    canResume = total > 0;
+  }
   let reader = response.body.getReader();
   const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
     async pull(controller) {
@@ -101,7 +108,9 @@ export async function loadOnce(url: string, store: string, news: News): Promise<
 }
 
 /** Gives the memory of a large file back now, and not whenever the browser gets round to it. Old browsers cannot. */
-export const discard = (file: Uint8Array<ArrayBuffer>) => void file.buffer.transfer?.(0);
+export function discard(file: Uint8Array<ArrayBuffer>): void {
+  if (file.length === file.buffer.byteLength) file.buffer.transfer?.(0); // or somebody else may be using the rest
+}
 
 /** For one that turned out to be damaged. */
 export async function forget(url: string, store: string): Promise<void> {

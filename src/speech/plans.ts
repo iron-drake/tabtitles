@@ -28,7 +28,7 @@ export interface Pack {
 
 const COHERE_NANO = {
   name: 'Cohere Transcribe 2 Nano',
-  megabytes: 547,
+  megabytes: 264,
   languages: ['en', 'ar', 'de', 'el', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh'] as Language[],
 };
 const NANO_GPU: Plan = { id: 'nanoGpu', ...COHERE_NANO, usesGpu: true };

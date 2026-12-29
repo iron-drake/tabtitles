@@ -20,7 +20,7 @@ npm run dev
 ```
 
 Open <http://localhost:5173>, create a room, join it and allow the microphone. The first time, the browser downloads a
-speech model (36 to 547 MB) from Hugging Face; after that it is cached. Open the invite link in a second window to see
+speech model (36 to 264 MB) from Hugging Face; after that it is cached. Open the invite link in a second window to see
 what others see. (Without `--ignore-scripts`, older versions of npm load large files that Tabtitles does not need.)
 
 ### With Docker, and without Node
@@ -151,20 +151,30 @@ traffic can read it.
 
 | | Cohere's model knows both languages, and they are written differently | Other pairs |
 |---|---|---|
-| Computer | Cohere Transcribe 2 Nano (547 MB), on the GPU if possible, or TinyASR if that is too slow | TinyASR |
+| Computer | Cohere Transcribe 2 Nano (264 MB), on the GPU if possible, or TinyASR if that is too slow | TinyASR |
 | Phone | TinyASR | TinyASR |
 
 Cohere's model knows English, Arabic, Chinese, Dutch, French, German, Greek, Italian, Japanese, Korean, Polish,
-Portuguese, Spanish and Vietnamese. It first analyses the sound, which is one large matrix job, so that runs on the GPU
-through WebGPU. Writing the text then takes many small steps, where waiting for the GPU every time would cost more than
-it saves, so that part runs on the CPU as WebAssembly.
+Portuguese, Spanish and Vietnamese. It has two parts. The encoder analyses the sound, which is one large matrix job. The
+decoder then writes the text in many small steps, and has to wait for the GPU after each of them. Both run on the GPU
+through WebGPU, if there is one. If the decoder needs more than 50 ms per step there, the app compares it with the CPU
+once, and from then on uses the faster one. Without a GPU, everything runs on the CPU as WebAssembly.
+
+The browser downloads [a version of this model](https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB)
+that a private person has made smaller. On 192 recordings in 14 languages, it wrote the same words as the
+[usual one](https://huggingface.co/onnx-community/cohere-transcribe-2.0-nano-ONNX) for 178 of them. It was better for 7
+of the others, and worse for 2. If it is not there any more, the app takes the usual one (543 MB) instead. Either way,
+the browser keeps the model in pieces of 8 MB. In Safari's engine, loading it that way takes at most 1.6 times its size
+in memory, instead of 3.5 to 4 times. And if the page is closed or crashes during the download, it goes on from there the
+next time.
 
 [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram consists of small models for a few languages each, and a
 detector that hears which language it is. The browser loads what the room needs: 76 MB for English and Japanese, 37 MB
 for English and Russian. All of it runs on the CPU, and still a phrase of 3 seconds takes only half a second on a small
 computer (Intel N300).
 
-Share of wrong words in a small test, so take it as a rough guide (for Japanese: wrong characters):
+Share of wrong words in a small test with the usual version, so take it as a rough guide (for Japanese: wrong
+characters):
 
 | | English, meetings | English, read aloud | Spanish | French | German | Russian | Japanese, television | Japanese, read aloud |
 |---|---|---|---|---|---|---|---|---|
@@ -228,8 +238,9 @@ has the current state.
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
 | `src/translate/` | The translators: the browser's own, and Firefox's |
-| `src/steady-fetch.ts` | Downloads that go on after an interruption |
-| `tools/merge-steps.ts` | Made the version of Cohere's encoder that browsers run faster |
+| `src/steady-fetch.ts`, `src/speech/pieces.ts` | Downloads that go on after an interruption, or after a crash |
+| `src/speech/firefox-gpu.ts` | Works around a delay of 100 ms in Firefox up to version 163 |
+| `tools/merge-steps.ts` | Makes the files in `src/speech/cohere`, which say how Cohere's model computes, so that browsers run it faster |
 | `tools/tinyasr/` | Made TinyASR's engine: its source code, our changes to it, and a script that builds it |
 | `server/` | The relay with its rooms, their copy in Redis, and the web server for the built page |
 
@@ -249,14 +260,15 @@ here.
 ## Credits
 
 Speech models: [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) by Cohere
-(Apache 2.0), run by a pre-release of [Transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) and
+(Apache 2.0) in a [smaller version](https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB) by
+XiaoYunKSJ, run by a pre-release of [Transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) and
 ONNX Runtime Web (MIT), and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) by Telegram (GPL 3.0 or later).
 Translation: the engine and models of [Firefox Translations](https://github.com/mozilla/translations) by Mozilla
 (MPL 2.0).
 
-Included in this repository: the engines of TinyASR and Firefox Translations, a changed version of the plan of Cohere's
-encoder (Apache 2.0), the [Silero](https://github.com/snakers4/silero-vad) voice detector (MIT), and a few seconds of
-John F. Kennedy's 1961 inaugural address (public domain), which the page uses to check that a model works on the device.
-The typeface is
-[Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) (SIL Open Font License 1.1).
+Included in this repository: the engines of TinyASR and Firefox Translations, changed versions of the files that say how
+Cohere's model computes (Apache 2.0), the [Silero](https://github.com/snakers4/silero-vad) voice detector (MIT), and a
+few seconds of John F. Kennedy's 1961 inaugural address (public domain), which the page uses to check that a model works
+on the device. The typeface is [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next)
+(SIL Open Font License 1.1).
 The texts of these licences are in `public/third-party-licences.txt`, and the page has a link to them.
