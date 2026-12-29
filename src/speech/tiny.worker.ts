@@ -1,13 +1,19 @@
-// Runs TinyASR by Telegram: small models for a few languages each, and a detector that hears which language it is. Even
-// a phone is fast enough for them, without its GPU. The engine is made by tools/tinyasr.
+// Runs TinyASR by Telegram: small models for a few languages each, and a detector that hears which language it is. The
+// part of a model that listens can run on the GPU. Even a phone is fast enough without one. The engine for everything
+// else is made by tools/tinyasr.
 
 import type { Language, Pair } from '../../shared/languages.ts';
 import { discard, forget, loadOnce, type News } from '../steady-fetch.ts';
 import { cleanText } from './clean-text.ts';
 import type { Plan } from './plans.ts';
-import { fromHuggingFace, loadOurs, reply, serve, working, type Transcript } from './serve.ts';
+import { fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
 import fastEngine from './tinyasr-relaxed.wasm?url';
 import plainEngine from './tinyasr.wasm?url';
+import { Engine, type Exports, type Speech } from './tinyasr/engine.ts';
+import { isAsExpected } from './tinyasr/expected.ts';
+import { GpuEncoder } from './tinyasr/gpu/encoder.ts';
+import { formsOf, parseTerms, rewrite, usualBonus, type Term } from './tinyasr/terms.ts';
+import { languageNumber, readModel, withoutEncoder } from './tinyasr/tzf.ts';
 
 /** Pinned to a commit so that the models cannot change under us. */
 const STORE = 'https://huggingface.co/TelegramMessenger/TinyASR/resolve/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models';
@@ -19,30 +25,33 @@ const RELAXED = Uint8Array.of(
   128, 2, 11,
 );
 
-/** What tools/tinyasr/src/lib.rs offers. Everything that is not a number is an address in its memory. */
-interface Engine {
-  memory: WebAssembly.Memory;
-  reserve(bytes: number): number;
-  release(address: number, bytes: number): void;
-  open_recognizer(file: number, bytes: number): number;
-  transcribe(recognizer: number, audio: number, samples: number, language: number, bytes: number, eager: number): number;
-  text_address(recognizer: number): number;
-  text_bytes(recognizer: number): number;
+/** What tools/tinyasr/src/lib.rs offers for the detector. */
+interface DetectorExports extends Exports {
   open_detector(file: number, bytes: number): number;
   compare(detector: number, audio: number, samples: number, pair: number, bytes: number): number;
 }
 
+interface Model {
+  name: string;
+  speech: Speech;
+  /** Without one, everything runs on the CPU. */
+  gpu?: GpuEncoder;
+  /** The numbers of its languages, which the GPU needs. */
+  numbers: ReadonlyMap<Language, number>;
+}
+
 let engine: Engine;
 let detector: number;
-const recognizers = new Map<Language, number>();
+const models = new Map<Language, Model>();
 
-async function load({ packs = [], megabytes }: Plan): Promise<void> {
+async function load({ packs = [], megabytes, usesGpu }: Plan): Promise<void> {
+  const device = usesGpu ? await openGpu() : undefined; // first, or a download could be for nothing
   const binary = await loadOurs(WebAssembly.validate(RELAXED) ? fastEngine : plainEngine);
-  engine = (await WebAssembly.instantiate(binary)).instance.exports as unknown as Engine;
+  engine = new Engine((await WebAssembly.instantiate(binary)).instance);
 
   const total = megabytes * 1e6; // roughly
   let loaded = 0;
-  async function open(name: string, read: (file: number, bytes: number) => number): Promise<number> {
+  async function open<Opened>(name: string, read: (bytes: number, parts: AsyncIterable<Uint8Array>) => Promise<Opened>): Promise<Opened> {
     const url = `${STORE}/${name}.gz`;
     let arrived = 0;
     const news: News = (more, trouble) => {
@@ -53,7 +62,10 @@ async function load({ packs = [], megabytes }: Plan): Promise<void> {
     const file = await fromHuggingFace(loadOnce(url, KEPT_IN, news));
     loaded += file.length;
     try {
-      return await unpack(file, read);
+      const bytes = new DataView(file.buffer).getUint32(file.length - 4, true); // that is how gzip ends
+      const opened = await read(bytes, unpacked(file));
+      working();
+      return opened;
     } catch (error) {
       await forget(url, KEPT_IN); // it may be damaged, and then the same would happen every time
       throw error;
@@ -64,19 +76,38 @@ async function load({ packs = [], megabytes }: Plan): Promise<void> {
 
   // One after the other, because phones have little memory.
   for (const { name, languages } of packs) {
-    const recognizer = await open(`${name}.tzf`, engine.open_recognizer);
-    for (const language of languages) recognizers.set(language, recognizer);
+    const model = device
+      ? await onGpu(device, name, languages, await open(`${name}.tzf`, async (bytes, parts) => readModel(await together(bytes, parts))))
+      : { name, speech: await open(`${name}.tzf`, (bytes, parts) => engine.openParts(bytes, parts, true)), numbers: new Map() };
+    for (const language of languages) models.set(language, model);
   }
-  detector = await open('tinylid.bin', engine.open_detector);
+  const { open_detector } = engine.exports as DetectorExports;
+  detector = await open('tinylid.bin', (bytes, parts) => engine.passParts(bytes, parts, (at) => open_detector(at, bytes)));
+  if (!detector) throw new Error('the file of the language detector is damaged.');
   reply({ type: 'progress', loaded: total, total });
 }
 
-/** Straight into the memory of the engine, which then reads the model from there. */
-async function unpack(file: Uint8Array<ArrayBuffer>, read: (file: number, bytes: number) => number): Promise<number> {
-  const bytes = new DataView(file.buffer).getUint32(file.length - 4, true); // that is how gzip ends
-  const address = engine.reserve(bytes);
-  if (!address) throw new Error('there is not enough memory for it.');
-  // In small parts, so that there is never a second copy of it.
+async function openGpu(): Promise<GPUDevice> {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('the browser found no GPU that it can use.');
+  return adapter.requestDevice();
+}
+
+async function onGpu(device: GPUDevice, name: string, languages: readonly Language[], file: ReturnType<typeof readModel>): Promise<Model> {
+  // A slow device needs a while to compile the programs, but not forever.
+  let left = 6;
+  const timer = setInterval(() => left-- > 0 && working(), 10_000);
+  try {
+    const gpu = await GpuEncoder.create(device, file);
+    const speech = engine.open(withoutEncoder(file), false);
+    return { name, speech, gpu, numbers: new Map(languages.map((language) => [language, languageNumber(file, language)])) };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** In small parts, so that there need not be a second copy of it. */
+async function* unpacked(file: Uint8Array<ArrayBuffer>): AsyncGenerator<Uint8Array> {
   let begin = 0;
   const packed = new ReadableStream<Uint8Array<ArrayBuffer>>({
     pull(controller) {
@@ -85,17 +116,21 @@ async function unpack(file: Uint8Array<ArrayBuffer>, read: (file: number, bytes:
     },
   });
   const parts = packed.pipeThrough(new DecompressionStream('gzip')).getReader();
-  for (let end = 0; ; ) {
+  for (;;) {
     const { value } = await parts.read();
-    if (!value) break;
-    new Uint8Array(engine.memory.buffer, address, bytes).set(value, end);
-    end += value.length;
+    if (!value) return;
+    yield value;
   }
-  const model = read(address, bytes);
-  engine.release(address, bytes);
-  if (!model) throw new Error('its file is damaged.');
-  working();
-  return model;
+}
+
+async function together(bytes: number, parts: AsyncIterable<Uint8Array>): Promise<Uint8Array<ArrayBuffer>> {
+  const file = new Uint8Array(bytes);
+  let at = 0;
+  for await (const part of parts) {
+    file.set(part, at);
+    at += part.length;
+  }
+  return file;
 }
 
 /**
@@ -107,10 +142,10 @@ const USUALLY_EAGER = 0.5;
 
 /**
  * A Japanese text that it is less sure of on average, as a log-probability, is probably made up. That was the case for
- * a third of the texts that it wrote for noises, but only for 3 of 192 sentences. The English model is less sure of real
+ * 32 of the 77 texts that it wrote for noises, but only for 2 of 192 sentences. The English model is less sure of real
  * words, too.
  */
-const SURE_OF_JAPANESE = -1.2;
+const SURE_OF_JAPANESE = -0.6;
 
 /** The models write « », also in languages that use other ones. */
 const QUOTES: Partial<Record<Language, string>> = { en: '“”', de: '„“' };
@@ -119,37 +154,62 @@ const QUOTES: Partial<Record<Language, string>> = { en: '“”', de: '„“' }
 const HABIT = 1;
 /** Below this, the detector is often wrong. After one second of speech, that is the case for a quarter of all clips. */
 const CLEAR = 2;
+/** The encoder's first steps need so many numbers, which is 0.16 s of sound. */
+const SHORTEST = 16 * 80;
 
-function transcribe(audio: Float32Array, pair: Pair, before?: Language): Transcript {
+async function transcribe(audio: Float32Array, pair: Pair, { before, draft, terms }: Circumstances): Promise<Transcript> {
   const habit = before === pair[0] ? HABIT : before === pair[1] ? -HABIT : 0;
-  const lead = habit + pass(audio, pair.join(), (...where) => engine.compare(detector, ...where));
+  const lead = habit + compare(audio, pair);
   const language = pair[lead > 0 ? 0 : 1];
-  const recognizer = recognizers.get(language)!;
-  const eager = EAGER[language] ?? USUALLY_EAGER;
-  const sureness = pass(audio, language, (...where) => engine.transcribe(recognizer, ...where, eager));
-  const written = new Uint8Array(engine.memory.buffer, engine.text_address(recognizer), engine.text_bytes(recognizer));
+  const { speech, gpu, numbers } = models.get(language)!;
+  const { list, ordinary } = expect(terms);
+
+  const features = speech.features(audio);
+  const heard =
+    features.length < SHORTEST ? new Float32Array()
+    : gpu ? (await gpu.encode(features, numbers.get(language)!)).values
+    : speech.encode(language);
+  const { text: written, sureness } = speech.decode(heard, language, EAGER[language] ?? USUALLY_EAGER, draft);
   const quotes = QUOTES[language] ?? '«»';
-  const text = new TextDecoder().decode(written).replace(/[«»]/g, (mark) => quotes['«»'.indexOf(mark)]!);
+  const text = cleanText(written.replace(/[«»]/g, (mark) => quotes['«»'.indexOf(mark)]!));
   const invented = language === 'ja' && sureness < SURE_OF_JAPANESE;
-  return { text: invented ? '' : cleanText(text), heard: { language, clear: Math.abs(lead) > CLEAR } };
+  return {
+    text: invented ? '' : rewrite(text, list, language, ordinary.get(language)).map(({ text }) => text).join(''),
+    heard: { language, clear: Math.abs(lead) > CLEAR },
+  };
 }
 
-/** Lets the engine use sound and a short text, as an address and a size each. */
-function pass<Result>(audio: Float32Array, text: string, use: (...where: [number, number, number, number]) => Result): Result {
-  const letters = new TextEncoder().encode(text);
-  const bytes = audio.byteLength + letters.length;
-  const address = engine.reserve(bytes);
-  new Float32Array(engine.memory.buffer, address, audio.length).set(audio);
-  new Uint8Array(engine.memory.buffer, address + audio.byteLength, letters.length).set(letters);
-  const result = use(address, audio.length, address + audio.byteLength, letters.length);
-  engine.release(address, bytes);
-  return result;
+/** How much more it sounds like the first language than like the second. */
+function compare(audio: Float32Array, pair: Pair): number {
+  const { compare } = engine.exports as DetectorExports;
+  const letters = new TextEncoder().encode(pair.join());
+  return engine.pass([audio, letters], (sound, text) => compare(detector, sound!, audio.length, text!, letters.length));
 }
+
+/** The terms as somebody typed them, and which of them are also ordinary words in a language. */
+let known = { typed: '', list: [] as Term[], ordinary: new Map<Language, string[]>() };
+
+function expect(typed: string): typeof known {
+  if (typed !== known.typed) {
+    const list = parseTerms(typed);
+    const forms = list.flatMap(formsOf);
+    const ordinary = [...models].map(([language, { speech }]) => [language, speech.expect(forms, language, usualBonus(list.length)).ordinary] as const);
+    known = { typed, list, ordinary: new Map(ordinary) };
+  }
+  return known;
+}
+
+let checked = false;
 
 /** The clip is in English, which is not always one of the languages, and there would be no other model to turn to. */
-function test(clip: Float32Array): void {
-  const [one, other] = recognizers.keys();
-  transcribe(clip, [one!, other ?? one!]);
+async function test(clip: Float32Array): Promise<void> {
+  // Some GPU drivers compute wrong results without reporting an error.
+  for (const { name, speech, gpu } of checked ? [] : new Set(models.values())) {
+    if (gpu && !isAsExpected(name, (await gpu.encode(speech.features(clip), 0)).values)) throw new Error('the GPU calculates wrongly.');
+  }
+  checked = true;
+  const [one, other] = models.keys();
+  await transcribe(clip, [one!, other ?? one!], { draft: false, terms: '' });
 }
 
 serve({ load, transcribe, test });

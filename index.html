@@ -87,6 +87,21 @@
           <label for="name">Your name</label>
           <input id="name" name="name" autocomplete="nickname" maxlength="40" required />
 
+          <details id="expect">
+            <summary>Names and terms to expect</summary>
+            <textarea
+              id="terms"
+              rows="5"
+              spellcheck="false"
+              autocorrect="off"
+              autocapitalize="none"
+              autocomplete="off"
+              aria-label="Names and terms to expect"
+              aria-describedby="terms-hint"
+            ></textarea>
+            <p class="hint" id="terms-hint"></p>
+          </details>
+
           <p class="hint" id="model-hint"></p>
 
           <details>

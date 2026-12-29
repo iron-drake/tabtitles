@@ -1,9 +1,9 @@
 // Page-side handle for one speech model running in its own worker.
 
-import type { Language, Pair } from '../../shared/languages.ts';
+import type { Pair } from '../../shared/languages.ts';
 import type { Plan } from './plans.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
-import type { AsrRequest, AsrResponse, Transcript } from './serve.ts';
+import type { AsrRequest, AsrResponse, Circumstances, Transcript } from './serve.ts';
 import { Unreachable } from '../steady-fetch.ts';
 
 /** While loading, something happens more often than this, even on a slow device. */
@@ -32,7 +32,8 @@ export class Recognizer {
 
   async #load(onNews: (news: LoadingNews) => void): Promise<void> {
     try {
-      const known = this.plan.usesGpu ? fasterDecoder() : 'cpu';
+      const choice = this.plan.id === 'nanoGpu'; // only Cohere's model can divide its work
+      const known = choice ? fasterDecoder() : 'cpu';
       let pace = Infinity;
       if (known !== 'cpu') {
         try {
@@ -44,7 +45,7 @@ export class Recognizer {
         }
       }
       const other = await this.#start('cpu', onNews);
-      if (this.plan.usesGpu && known !== 'cpu') rememberDecoder(other < pace ? 'cpu' : 'gpu'); // for the next time
+      if (choice && known !== 'cpu') rememberDecoder(other < pace ? 'cpu' : 'gpu'); // for the next time
     } catch (error) {
       this.close();
       throw error;
@@ -56,7 +57,7 @@ export class Recognizer {
     if (this.#closed) throw new Error('the speech model was closed.');
     this.#worker?.terminate();
     this.#worker =
-      this.plan.id === 'tiny'
+      this.plan.packs
         ? new Worker(new URL('./tiny.worker.ts', import.meta.url), { type: 'module', name: 'speech-to-text' })
         : new Worker(new URL('./cohere.worker.ts', import.meta.url), { type: 'module', name: 'speech-to-text' });
     const request: AsrRequest = { type: 'load', plan: this.plan, decoderOnCpu: decoder === 'cpu' };
@@ -66,9 +67,9 @@ export class Recognizer {
   }
 
   /** One at a time. If this rejects, the recognizer is unusable and a new one must be loaded. */
-  async transcribe(audio: Float32Array, pair: Pair, before?: Language): Promise<Transcript> {
+  async transcribe(audio: Float32Array, pair: Pair, circumstances: Circumstances): Promise<Transcript> {
     const patience = 10_000 + this.milliseconds * (10 + audio.length / SAMPLE_RATE); // long clips can take longer
-    return this.#request({ type: 'transcribe', audio, pair, before }, 'text', patience);
+    return this.#request({ type: 'transcribe', audio, pair, ...circumstances }, 'text', patience);
   }
 
   close(): void {

@@ -51,7 +51,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   min-height: 2.75rem;
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--edge);
@@ -140,8 +141,12 @@ button:disabled {
   font-weight: 600;
 }
 #forms form > input,
-#forms select {
+#forms select,
+#forms textarea {
   width: 100%;
+}
+#forms textarea {
+  resize: vertical;
 }
 #find {
   margin-top: 2rem;

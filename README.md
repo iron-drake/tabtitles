@@ -66,6 +66,7 @@ room keeps its languages. If you want others, create a new one.
   model was given. Only this page has it, and only for your last 50 captions in each language.
 - **Try another microphone.** If your computer has several, there is a list at the bottom of the room. Many Bluetooth
   headphones switch to telephone quality as soon as their microphone is on. The page notices that and says so.
+- **If names or jargon are wrong,** list them on the page where you join. See [names and terms](#names-and-terms).
 - **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
   that knows both languages. If not, the app says why, there or on the page where you join. Phones get TinyASR,
   unless you pick another one.
@@ -157,6 +158,8 @@ traffic can read it.
 | Computer | Cohere Transcribe 2 Nano (264 MB), on the GPU if possible, or TinyASR if that is too slow | TinyASR |
 | Phone | TinyASR | TinyASR |
 
+TinyASR also uses the GPU if there is one that calculates correctly, and otherwise the CPU.
+
 Cohere's model knows English, Arabic, Chinese, Dutch, French, German, Greek, Italian, Japanese, Korean, Polish,
 Portuguese, Spanish and Vietnamese. It has two parts. The encoder analyses the sound, which is one large matrix job. The
 decoder then writes the text in many small steps, and has to wait for the GPU after each of them. Both run on the GPU
@@ -173,8 +176,14 @@ next time.
 
 [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram consists of small models for a few languages each, and a
 detector that hears which language it is. The browser loads what the room needs: 76 MB for English and Japanese, 37 MB
-for English and Russian. All of it runs on the CPU, and still a phrase of 3 seconds takes only half a second on a small
-computer (Intel N300).
+for English and Russian. Its encoder, which does two thirds of the work, runs on the GPU. That code was written for this
+app and has [its own repository](https://github.com/iron-drake/tinyasr-webgpu-encoder) with measurements. The rest of it
+always runs on the CPU, and without a GPU all of it does. Even then, a phrase of 3 seconds takes only half a second on a
+small computer (Intel N300). On an iPhone 15 Pro Max, 12 seconds of Japanese take 0.3 s with its GPU and 0.6 s without.
+While somebody is still talking, TinyASR writes with half the effort, because that text will soon be replaced.
+
+Some GPU drivers calculate wrongly without an error. So before a model is used, its encoder listens to a test clip, and
+the result has to be the same as on the CPU, up to rounding.
 
 Share of wrong words in a small test with the usual version, so take it as a rough guide (for Japanese: wrong
 characters):
@@ -199,9 +208,30 @@ Phones have little memory, so there the translator is only loaded after the spee
 closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on in
 that tab.
 
+### Names and terms
+
+On the page where you join, you can list names, products and jargon that you will probably use, one per line:
+
+```
+Kubernetes
+Tabtitles = tab titles
+Webhook = ウェブフック
+```
+
+TinyASR then expects them, and finds clearly more of them: in recordings of English business calls 77 % instead of 42 %,
+in Japanese news 92 % instead of 58 %. ([How this was measured](https://github.com/iron-drake/tinyasr-webgpu-encoder#terms).)
+What follows an equals sign is what the captions had instead. In Japanese, English terms need how they sound there,
+because TinyASR writes them in katakana. A list should only have what will probably be said: with 40 names that nobody
+mentions, a wrong one appears about every two minutes.
+
+Cohere's model does not listen for terms yet. But its captions, too, get the spelling from the list.
+
+The list stays in your browser. It is only for what you say yourself, so everybody has their own.
+
 ### If your GPU is not used
 
-This is about Cohere's model on computers. TinyASR, which phones get, does not use the GPU.
+This is about Cohere's model on computers. TinyASR, which phones get, needs less of the browser: any version with WebGPU
+will do, such as Safari 26.
 
 The page where you join says why. For the GPU, the app needs Chrome or Edge 137, Firefox 153 or Safari 27, or newer, and
 the browser has to offer WebGPU on your system. As of December 2026:
@@ -249,6 +279,7 @@ has the current state.
 | `src/steady-fetch.ts`, `src/speech/pieces.ts` | Downloads that go on after an interruption, or after a crash |
 | `src/speech/firefox-gpu.ts` | Works around a delay of 100 ms in Firefox up to version 163 |
 | `tools/merge-steps.ts` | Makes the files in `src/speech/cohere`, which say how Cohere's model computes, so that browsers run it faster |
+| `src/speech/tinyasr/` | TinyASR's encoder on the GPU, and the list of terms. The same files as in [tinyasr-webgpu-encoder](https://github.com/iron-drake/tinyasr-webgpu-encoder) |
 | `tools/tinyasr/` | Made TinyASR's engine: its source code, our changes to it, and a script that builds it |
 | `server/` | The relay with its rooms, their copy in Redis, and the web server for the built page |
 

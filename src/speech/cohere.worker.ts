@@ -22,7 +22,8 @@ import { Guard } from './guard.ts';
 import { LargeFiles, type LargeFile } from './pieces.ts';
 import type { Plan } from './plans.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
-import { fromHuggingFace, loadOurs, reply, serve, working, type Transcript } from './serve.ts';
+import { fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
+import { formsOf, parseTerms, rewrite } from './tinyasr/terms.ts';
 
 const REPOSITORY = 'onnx-community/cohere-transcribe-2.0-nano-ONNX';
 /** Pinned to a commit so that the model cannot change under us. */
@@ -139,8 +140,18 @@ const HABIT = 2;
 /** Below this, more speech may still show that it is the other one. */
 const CLEAR = 3;
 
-async function transcribe(audio: Float32Array, pair: Pair, before?: Language): Promise<Transcript> {
-  return (await write(audio, pair, before)).transcript;
+async function transcribe(audio: Float32Array, pair: Pair, { before, terms }: Circumstances): Promise<Transcript> {
+  const { text, heard } = (await write(audio, pair, before)).transcript;
+  return { text: spell(text, terms, heard.language), heard };
+}
+
+/**
+ * This model does not know which terms to expect, but writes those that it has heard as in the list. It is good with
+ * capitals, so if it writes "will" and not "Will", that is what it means.
+ */
+function spell(text: string, typed: string, language: Language): string {
+  const list = parseTerms(typed);
+  return rewrite(text, list, language, list.flatMap(formsOf)).map(({ text }) => text).join('');
 }
 
 async function write(audio: Float32Array, pair: Pair, before?: Language): Promise<{ transcript: Transcript; pace: number }> {

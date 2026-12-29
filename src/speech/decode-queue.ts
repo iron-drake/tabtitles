@@ -53,11 +53,11 @@ export class DecodeQueue<Job extends DecodeJob> {
       if (this.#interim?.utterance === job.utterance) this.#interim = null;
       // The pause before an utterance ends is long enough to decode it. If that already happened,
       // or is happening now, there is nothing left to do.
-      if (this.#running && sameAudio(this.#running, job)) {
+      if (this.#running && isThorough(this.#running) && sameAudio(this.#running, job)) {
         this.#running = job;
         return;
       }
-      if (this.#last && sameAudio(this.#last.job, job)) {
+      if (this.#last && isThorough(this.#last.job) && sameAudio(this.#last.job, job)) {
         this.#emit(job, this.#last.text);
         return;
       }
@@ -127,4 +127,6 @@ export class DecodeQueue<Job extends DecodeJob> {
   }
 }
 
+/** While somebody is still talking, a model may write with less effort. */
+const isThorough = ({ final, paused }: DecodeJob) => final || !!paused;
 const sameAudio = (a: DecodeJob, b: DecodeJob) => a.utterance === b.utterance && a.audio.length === b.audio.length;

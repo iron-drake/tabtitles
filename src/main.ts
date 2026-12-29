@@ -34,6 +34,7 @@ const pairSelects = [$<HTMLSelectElement>('first-language'), $<HTMLSelectElement
 const codeInput = $<HTMLInputElement>('room-code');
 const joinPage = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
+const termsInput = $<HTMLTextAreaElement>('terms');
 const modelSelect = $<HTMLSelectElement>('model');
 const gpuBox = $<HTMLInputElement>('gpu');
 const roomView = $('room');
@@ -46,7 +47,7 @@ const START_TITLE = document.title;
 let room = '';
 /** Its two languages. Everyone can speak both. */
 let pair: Pair = ['en', 'ja'];
-let device: Device = { gpu: false, phone: isPhone(), crashed: [], tooSlow: {} }; // until the browser has said whether there is a GPU
+let device: Device = { gpu: false, gpuForCohere: false, phone: isPhone(), crashed: [], tooSlow: {} }; // until the browser has said whether there is a GPU
 
 let client: RoomClient | null = null;
 let me: Person | undefined;
@@ -152,10 +153,14 @@ gpuBox.checked = recall('gpu') !== 'off';
 modelSelect.onchange = gpuBox.onchange = () => {
   remember('model', modelSelect.value);
   remember('gpu', gpuBox.checked ? 'on' : 'off');
-  if (modelSelect.value === 'cohere') forgetSpeeds(); // picked on purpose, so try again
+  const { model } = wish();
+  if (model !== 'auto') forgetSpeeds(model); // picked on purpose, so try again
   describeModel();
 };
 nameInput.value = recall('name') ?? '';
+termsInput.value = recall('terms') ?? '';
+$<HTMLDetailsElement>('expect').open = !!termsInput.value;
+termsInput.oninput = () => remember('terms', termsInput.value);
 
 joinPage.onsubmit = (event) => {
   event.preventDefault();
@@ -180,23 +185,31 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.copy-link'))
 /** People who know that there is a better model should not have to wonder why they do not get it. */
 function whyNotBest(plan: Plan): string {
   const { model } = wish();
-  if (model === plan.model) return ' You picked this model yourself.' + whyNoGpu(plan);
+  if (model === plan.model) return ' You picked this model yourself.';
   if (model === 'auto' && device.phone) return '';
   const { name, languages } = planOf('nanoCpu', pair);
   const unknown = pair.filter((language) => languages && !languages.includes(language));
   if (unknown.length) return ` ${name} does not know ${names(unknown)}.`;
   const [crashed] = device.crashed;
   if (crashed) return ` This page crashed while using ${onDevice(planOf(crashed, pair))}.`;
-  const tooSlow = PLANS.slice(0, PLANS.indexOf(plan.id))
+  return PLANS.slice(0, PLANS.indexOf(plan.id))
     .map((better) => device.tooSlow[better] && ` ${describeSlowness(planOf(better, pair), device.tooSlow[better])}`)
     .join('');
-  return tooSlow + whyNoGpu(plan);
 }
 
 /** Easily forgotten, because the browser remembers it. */
 function whyNoGpu(plan: Plan): string {
   const [better] = plansFor(pair, { ...wish(), gpu: true }, device);
   return !wish().gpu && better!.usesGpu && !plan.usesGpu ? ' You have turned the GPU off.' : '';
+}
+
+/** Only TinyASR listens for them. For all models, they are written as in the list. */
+function termsHint({ name, packs }: Plan): string {
+  const example = pair.includes('ja') ? 'Webhook = ウェブフック' : 'Tabtitles = tab titles';
+  return (
+    'Names, products, jargon: one per line. If the captions have something else for one, add that after an equals sign: ' +
+    `${example}. ${packs ? 'Only list what you will probably say.' : `${name} does not listen for them yet, but spells them as you do.`}`
+  );
 }
 
 function describeModel(): void {
@@ -208,9 +221,13 @@ function describeModel(): void {
   const plan = best(device);
   let hint = `If you speak: ${onDevice(plan)}. Downloads ${plan.megabytes}\u00a0MB the first time.`;
   if (!('Translator' in self)) hint += ` The translator is about ${2 * translatorSize(pair)}\u00a0MB more.`;
-  if (device.noGpu && plan !== best({ ...device, gpu: true })) hint += ` ${device.noGpu}`;
-  hint += plan.model === wish().model ? whyNoGpu(plan) : whyNotBest(plan);
+  // TinyASR writes the same without one, only a little later.
+  const withGpu = best({ ...device, gpu: true, gpuForCohere: true });
+  if (device.noGpu && plan !== withGpu && !withGpu.packs) hint += ` ${device.noGpu}`;
+  if (plan.model !== wish().model) hint += whyNotBest(plan);
+  hint += whyNoGpu(plan);
   $('model-hint').textContent = hint;
+  $('terms-hint').textContent = termsHint(plan);
 }
 
 // ---- Which page ----
@@ -409,6 +426,7 @@ function startCaptions(): void {
     pair,
     wish: wish(),
     microphone: recall('microphone') ?? undefined,
+    terms: termsInput.value,
     onSound(id, samples) {
       if (here !== client) return;
       sounds.set(id, asFile(samples));
@@ -502,7 +520,7 @@ function showStatus(status: Status): void {
       detail = `${onDevice(status.plan)}, ${(status.milliseconds / 1000).toFixed(1)} s per phrase.`;
       microphoneInUse = status.microphone;
       if (!wasOn) void listMicrophones();
-      detail += status.problem ? ` ${status.problem}` : whyNotBest(status.plan);
+      detail += status.problem ? ` ${status.problem}` : whyNotBest(status.plan) + whyNoGpu(status.plan);
       client?.mic(status.speaking ? 'speaking' : 'listening');
       break;
   }
