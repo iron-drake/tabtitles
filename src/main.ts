@@ -206,7 +206,7 @@ function describeModel(): void {
 
 // ---- Which page ----
 
-/** An invite link ends in "#", the room and its two languages: "#k7mq-x2fp-9rtd-w4+en+ja". */
+/** An invite link ends in "#", the room and its two languages: "#k7mq-x2fp-9rtd+en+ja". */
 function readLink(link: string): { code: string; languages?: Pair } {
   const [code = '', ...rest] = linkIn(link).split('+');
   const languages = rest.map((part) => part.toLowerCase());

@@ -132,7 +132,7 @@ microphone → voice detector → speech model → text ── encrypted ──�
 
 ### What the server knows
 
-The browser of whoever creates a room makes up its code, such as `k7mq-x2fp-9rtd-w4`. Invite links have it after the `#`,
+The browser of whoever creates a room makes up its code, such as `k7mq-x2fp-9rtd`. Invite links have it after the `#`,
 which browsers do not send to servers. From the code, each browser calculates two things: an id, which tells the server
 which room it is, and a key, which stays in the browser. (PBKDF2 with 600 000 rounds, then HKDF. The code cannot be
 calculated back from the id, and trying all codes is out of reach.) Captions, translations, names and the two languages
@@ -210,7 +210,7 @@ has the current state.
   the captions grow independently, one below the other. If two people share a microphone and talk over each other,
   most of the words are wrong.
 - The code of a room is the only protection. Anyone who has it can join and read the recent captions. There are about
-  10^20 of them, so nobody finds a room by guessing. If everyone loses it, nobody can open the room again.
+  10^17 of them, so nobody finds a room by guessing. If everyone loses it, nobody can open the room again.
 - This makes captions, not calls: people do not hear each other through it. If you use it next to a video call, wear
   headphones, or your microphone will caption the others as well. The same goes for several microphones in one room.
 - Captions contain mistakes, and translations add their own. Do not rely on them where a wrong word does harm. A cough

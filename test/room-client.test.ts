@@ -206,16 +206,16 @@ test('what was sealed for one place cannot be opened in another', async () => {
 });
 
 test('the keys of a code stay the same, or people with an older page would be alone in the room', async () => {
-  assert.equal((await roomKeys('k7mq-x2fp-9rtd-w4')).id, '21799f705c01285af691deb22b281a4c');
+  assert.equal((await roomKeys('k7mq-x2fp-9rtd')).id, '1482c4caeecf2d0ace65fecaeec1a3de');
 });
 
 test('codes can be typed in many ways, and mistakes are explained', () => {
-  assert.match(newCode(), /^[2-9b-z]{4}-[2-9b-z]{4}-[2-9b-z]{4}-[2-9b-z]{2}$/);
-  for (const typed of ['k7mqx2fp9rtdw4', ' K7MQ X2FP 9RTD W4 ', 'Ｋ７ＭＱ　ｘ２ｆｐ－９ｒｔｄーｗ４', 'k٧mq-x٢fp-٩rtd-w٤']) {
-    assert.equal(tidyCode(typed), 'k7mq-x2fp-9rtd-w4');
+  assert.match(newCode(), /^[2-9b-z]{4}-[2-9b-z]{4}-[2-9b-z]{4}$/);
+  for (const typed of ['k7mqx2fp9rtd', ' K7MQ X2FP 9RTD ', 'Ｋ７ＭＱ　ｘ２ｆｐー９ｒｔｄ', 'k٧mq-x٢fp-٩rtd']) {
+    assert.equal(tidyCode(typed), 'k7mq-x2fp-9rtd');
   }
-  assert.equal(problemWith('k7mq-x2fp-9rtd-w4'), '');
-  assert.match(problemWith(tidyCode('k7mq-x2fp-9rtd-w')), /14 letters and digits, but this has 13/);
+  assert.equal(problemWith('k7mq-x2fp-9rtd'), '');
+  assert.match(problemWith(tidyCode('k7mq-x2fp-9rt')), /12 letters and digits, but this has 11/);
   assert.match(problemWith(tidyCode('会議室')), /but this has 0/);
-  assert.match(problemWith(tidyCode('k0mq-x2fp-9rtd-w4')), /never contain “0”/);
+  assert.match(problemWith(tidyCode('k0mq-x2fp-9rtd')), /never contain “0”/);
 });

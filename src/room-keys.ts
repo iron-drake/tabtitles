@@ -3,8 +3,8 @@
 
 /** Without those that look alike (0 and o, 1 and l and i), and without vowels, so that no code contains a word. */
 const CHARACTERS = '23456789bcdfghjkmnpqrstvwxyz';
-/** 67 bits. With the slow step below, trying them all is out of reach, also for whoever has the server. */
-export const CODE_LENGTH = 14;
+/** 58 bits. With the slow step below, trying them all is out of reach, also for whoever has the server. */
+export const CODE_LENGTH = 12;
 
 /** Makes each guess expensive. Takes a fraction of a second, once per room. */
 const ITERATIONS = 600_000;
@@ -32,7 +32,7 @@ export function newCode(): string {
 
 const inGroups = (code: string) => code.replace(/(....)(?=.)/g, '$1-');
 
-/** Accepts what people type on a phone or a Japanese keyboard: "Ｋ７ＭＱ　Ｘ２ＦＰ ９ｒｔｄ ｗ４". */
+/** Accepts what people type on a phone or a Japanese keyboard: "Ｋ７ＭＱ　Ｘ２ＦＰ ９ｒｔｄ". */
 export function tidyCode(text: string): string {
   const latin = text.replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15)); // from Arabic and Persian
   return inGroups(latin.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, ''));
