@@ -522,15 +522,20 @@ function startCaptions(): void {
 
 let microphoneInUse = '';
 
-/** Only if there is a choice. Browsers tell the names once people have allowed the microphone. */
+/**
+ * Also if there is only one, or people wonder which one it is, and where the others are. But phones have no space for
+ * that. Browsers tell the names once people have allowed the microphone.
+ */
 async function listMicrophones(): Promise<void> {
   const devices = (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? [];
-  const microphones = devices.filter(({ kind, label }) => kind === 'audioinput' && label);
-  microphoneSelect.replaceChildren(...microphones.map(({ label, deviceId }) => new Option(label, deviceId)));
-  microphoneSelect.value = microphoneInUse;
-  // Chrome lists these a second time, as "Default - Microphone".
+  // Chrome lists these a second time, as "Default - Microphone", but on Linux without a name.
+  const microphones = devices.filter(({ kind, label, deviceId }) => kind === 'audioinput' && (label || deviceId === 'default'));
   const real = microphones.filter(({ deviceId }) => !['default', 'communications'].includes(deviceId));
-  $('microphones').hidden = real.length < 2;
+  const isChoice = real.length > 1;
+  const offered = isChoice ? microphones : real;
+  microphoneSelect.replaceChildren(...offered.map(({ label, deviceId }) => new Option(label || 'Default', deviceId)));
+  if (isChoice) microphoneSelect.value = microphoneInUse;
+  $('microphones').hidden = !isChoice && (device.phone || !real.length);
 }
 microphoneSelect.onchange = () => {
   microphoneInUse = microphoneSelect.value; // or will be. If it does not work, choosing the old one again is a change.

@@ -64,8 +64,9 @@ room keeps its languages. If you want others, create a new one.
 
 - **Listen to what the model heard:** press ▶ next to one of your own captions. It plays exactly the sound that the
   model was given. Only this page has it, and only for your last 50 captions in each language.
-- **Try another microphone.** If your computer has several, there is a list at the bottom of the room. Many Bluetooth
-  headphones switch to telephone quality as soon as their microphone is on. The page notices that and says so.
+- **Try another microphone.** At the bottom of the room is the one in use, in a list with all others that your browser
+  knows. Many Bluetooth headphones switch to telephone quality as soon as their microphone is on. The page notices that
+  and says so.
 - **If names or jargon are wrong,** put them on the list of the room, with the button "Names and terms". That helps
   from the next sentence on. See [names and terms](#names-and-terms).
 - **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
