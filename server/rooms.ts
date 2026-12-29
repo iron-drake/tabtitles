@@ -249,8 +249,8 @@ export class Rooms {
   }
 
   /**
-   * The room with this id. If nobody knows it, it opens one with these languages, so that invite links go on working
-   * after a restart. Returns null when the server is full.
+   * The room with this id. If nobody knows it, it opens one with these languages, so that open pages
+   * go on after a restart. Returns null when the server is full.
    */
   async open(id: string, languages: Sealed): Promise<Room | null> {
     let saved: SavedRoom | undefined;

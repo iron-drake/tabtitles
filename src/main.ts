@@ -69,7 +69,7 @@ const modelChoice = () => modelSelect.value as ModelChoice;
 
 // ---- Start page ----
 
-const suggested = readLink(`+${localStorage.getItem('pair')}`).languages ?? pair;
+const suggested = readPair(localStorage.getItem('pair')) ?? pair;
 const byName = [...LANGUAGES].sort((a, b) => languageName(a).localeCompare(languageName(b)));
 for (const [i, select] of pairSelects.entries()) {
   select.append(...byName.map((code) => new Option(languageName(code), code)));
@@ -79,6 +79,8 @@ for (const [i, select] of pairSelects.entries()) {
     pairSelects[1].setCustomValidity(same ? 'Choose two different languages.' : '');
   };
 }
+
+const UNKNOWN_ROOM = 'There is no room with this code. Check it, or ask for the invite link.';
 
 /** The room that this person has just created. */
 let created = '';
@@ -98,17 +100,16 @@ $<HTMLFormElement>('find').onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target as HTMLFormElement;
   const text = codeInput.value;
-  const { code, languages } = text.includes('#') ? readLink(text) : { code: tidyCode(text) };
+  const code = text.includes('#') ? codeIn(text) : tidyCode(text);
   const problem = problemWith(code);
   if (problem) return complain(form, problem);
-  if (languages) return goTo({ code, languages });
-  const unknown = 'There is no room with this code. Check it, or ask for the invite link.';
-  const found = await waitFor(form, findRoom(code), unknown);
+  const found = await waitFor(form, findRoom(code), UNKNOWN_ROOM);
   if (found) goTo(found);
 };
 
 function goTo({ code, languages }: { code: string; languages: Pair }): void {
-  location.hash = [code, ...languages].join('+');
+  rememberLanguages(code, languages);
+  location.hash = code;
 }
 
 /** Undefined if there was a problem, which it shows, or if they have followed a link to a room in the meantime. */
@@ -206,17 +207,34 @@ function describeModel(): void {
 
 // ---- Which page ----
 
-/** An invite link ends in "#", the room and its two languages: "#k7mq-x2fp-9rtd+en+ja". */
-function readLink(link: string): { code: string; languages?: Pair } {
-  const [code = '', ...rest] = linkIn(link).split('+');
-  const languages = rest.map((part) => part.toLowerCase());
-  return { code: tidyCode(code), languages: isPair(languages) ? languages : undefined };
+/** The code in an invite link, which ends in "#k7mq-x2fp-9rtd". In Japanese, the next word can follow without a space. */
+const codeIn = (link: string) => tidyCode(/#([a-z0-9-]*)[^#]*$/i.exec(link)?.[1] ?? '');
+
+/** Links do not contain the languages, so this tab remembers them. A reload then need not ask the server. */
+const languagesOf = (code: string) => readPair(sessionStorage.getItem(`languages:${code}`));
+const rememberLanguages = (code: string, languages: Pair) => sessionStorage.setItem(`languages:${code}`, languages.join('+'));
+
+function readPair(text: string | null): Pair | undefined {
+  const languages = text?.split('+');
+  return isPair(languages) ? languages : undefined;
 }
 
-/** The part of a pasted text that says which room it is. In Japanese, the next word can follow without a space. */
-function linkIn(text: string): string {
-  const end = text.split('#').pop()!.trim().replace(/%2B/gi, '+'); // some apps write it like that
-  return /^[a-z0-9+-]*/i.exec(end)![0];
+/** Asks the server about the room in the address. */
+async function lookUp(code: string): Promise<void> {
+  let problem = '';
+  try {
+    const found = await findRoom(code);
+    if (found) rememberLanguages(code, found.languages);
+    else problem = UNKNOWN_ROOM;
+  } catch (error) {
+    problem = (error as Error).message;
+  }
+  if (codeIn(location.hash) !== code || room === code) return; // they have gone somewhere else, or it was asked twice
+  if (!problem) return changePage();
+  history.replaceState(null, '', location.pathname);
+  changePage();
+  codeInput.value = code;
+  complain($<HTMLFormElement>('find'), problem);
 }
 
 /**
@@ -224,29 +242,29 @@ function linkIn(text: string): string {
  * room, and a reload does not.
  */
 function route(notice = ''): void {
-  const link = readLink(location.hash);
+  const code = codeIn(location.hash);
+  const isWrong = !!location.hash && !!problemWith(code);
+  const languages = isWrong ? undefined : languagesOf(code);
   const inside = history.state?.inside === true;
-  if (client && inside && link.code === room) return;
+  if (client && inside && code === room) return;
   const left = client && room;
   if (client) closeRoom();
-  // A room without its languages is like a code that somebody has typed, so the server has to know the rest.
-  const isWhole = !problemWith(link.code) && link.languages;
-  if (link.code && !isWhole) history.replaceState(null, '', location.pathname);
-  room = isWhole ? link.code : '';
-  if (link.languages) pair = link.languages;
+  if (isWrong) history.replaceState(null, '', location.pathname);
+  room = languages ? code : '';
+  if (languages) pair = languages;
+  if (room) history.replaceState(history.state, '', `#${room}`); // tidy, so that copying it is an invitation
   describeModel();
   if (room && inside) return enterRoom();
 
   roomView.hidden = true;
   lobby.hidden = false;
-  startPage.hidden = !!room;
-  $('promise').hidden = !!room; // the join page says it in a few words
+  const isOpening = !!code && !isWrong && !room && isSecureContext;
+  if (isOpening) void lookUp(code);
+  $('opening').hidden = !isOpening;
+  startPage.hidden = isOpening || !!room;
+  $('promise').hidden = startPage.hidden; // the join page says it in a few words
   joinPage.hidden = !room;
-  if (link.code && problemWith(link.code)) notice = 'This invite link is not complete. Ask for it again, or type the room code.';
-  else if (link.code && !isWhole) {
-    codeInput.value = link.code;
-    $<HTMLFormElement>('find').requestSubmit();
-  }
+  if (isWrong) notice = 'This invite link is not complete. Ask for it again, or type the room code.';
   if (!isSecureContext) {
     for (const button of lobby.querySelectorAll('button')) button.disabled = true;
     notice = 'Browsers only allow encryption and the microphone on https:// pages, so rooms do not open on this address.';
@@ -313,12 +331,12 @@ function enterRoom(): void {
   });
 }
 
-/** The languages are a matter of the room, whatever somebody has made of the link. */
+/** The languages are a matter of the room, whatever this tab remembers. */
 function followRoom(languages: Pair): void {
   if (languages.join() === pair.join()) return;
   pair = languages;
   translator.forget();
-  history.replaceState(history.state, '', `#${[room, ...pair].join('+')}`); // so that copying it is an invitation
+  rememberLanguages(room, pair);
   openPanes();
   if (micOn) startCaptions();
 }

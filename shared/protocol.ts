@@ -58,8 +58,8 @@ export type ClientMessage =
   /** Asks about a room without joining it. */
   | { type: 'find'; room: string }
   /**
-   * The two `languages` come from the invite link. They only count if the server knows nothing about the room, for
-   * example because it was restarted.
+   * The two `languages` are those that the browser remembers. They only count if the server knows nothing about the
+   * room, for example because it was restarted.
    */
   | { type: 'join'; room: string; name: Sealed; token?: string; languages: Sealed }
   | { type: 'mic'; mic: MicState }

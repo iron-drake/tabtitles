@@ -46,7 +46,7 @@ const connect = () => new WebSocket(`${location.protocol === 'https:' ? 'wss' : 
 const REFUSED: Record<number, string> = {
   [CLOSE.ROOM_FULL]: 'There are too many new rooms at the moment. Try again in a minute.',
   [CLOSE.BAD_MESSAGE]: ENDED[CLOSE.BAD_MESSAGE]!,
-  1011: 'The server cannot look up codes at the moment. Use the invite link, or try again in a minute.',
+  1011: 'The server cannot look up rooms at the moment. Try again in a minute.',
 };
 
 export interface FoundRoom {
@@ -95,7 +95,7 @@ function ask(question: Extract<ClientMessage, { type: 'create' | 'find' }>): Pro
 export class RoomClient {
   #room: string;
   #name: string;
-  /** Those in the invite link, and after the first welcome those that the room really has. */
+  /** Those that this tab remembers, and after the first welcome those that the room really has. */
   #languages: Pair;
   #events: RoomEvents;
   #socket: WebSocket | null = null;
