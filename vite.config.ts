@@ -48,8 +48,33 @@ const source: Plugin = {
   },
 };
 
+/**
+ * For search engines and link previews, which want whole addresses. For a site somewhere else:
+ * `SITE_URL=https://example.org npm run build`. If it is empty, only some apps show no picture for a link.
+ */
+const { SITE_URL = 'https://tabtitles.com' } = process.env;
+const siteUrl = SITE_URL && new URL(SITE_URL).origin;
+const site: Plugin = {
+  name: 'site-address',
+  transformIndexHtml() {
+    const meta = (property: string, content: string) => ({ tag: 'meta', attrs: { property, content } });
+    const image = meta('og:image', `${siteUrl}/preview.png`);
+    if (!siteUrl) return [image];
+    return [image, meta('og:url', `${siteUrl}/`), { tag: 'link', attrs: { rel: 'canonical', href: `${siteUrl}/` } }];
+  },
+  generateBundle() {
+    const file = (fileName: string, source: string) => this.emitFile({ type: 'asset', fileName, source });
+    // Rooms have no addresses of their own that a search engine could find: a "#" is not sent to servers.
+    file('robots.txt', `User-agent: *\nAllow: /\n${siteUrl && `\nSitemap: ${siteUrl}/sitemap.xml\n`}`);
+    if (!siteUrl) return;
+    const urls = `<url><loc>${siteUrl}/</loc></url>`;
+    const schema = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+    file('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="${schema}">${urls}</urlset>\n`);
+  },
+};
+
 export default defineConfig({
-  plugins: [relay, precompress, source],
+  plugins: [relay, site, precompress, source],
   server: { headers: ISOLATION_HEADERS },
   // Without this, the build also contains a 27 MB variant of ONNX Runtime that nothing loads.
   resolve: { conditions: ['onnxruntime-web-use-extern-wasm', ...defaultClientConditions] },

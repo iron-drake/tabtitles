@@ -4,7 +4,8 @@ import { LANGUAGES, isPair, type Language, type Pair } from '../shared/languages
 import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
 import { canTellApart, languageName, preferredLanguage } from './languages.ts';
 import { Player, asFile } from './playback.ts';
-import { RoomClient, ask } from './room-client.ts';
+import { RoomClient, createRoom, findRoom } from './room-client.ts';
+import { problemWith, tidyCode } from './room-keys.ts';
 import { Captioner, type Status } from './speech/captioner.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
 import {
@@ -37,6 +38,7 @@ const microphoneSelect = $<HTMLSelectElement>('microphone');
 const micButton = $<HTMLButtonElement>('mic');
 const download = $<HTMLProgressElement>('download');
 
+const START_TITLE = document.title;
 /** The room in the address, or nothing on the start page. */
 let room = '';
 /** Its two languages. Everyone can speak both. */
@@ -86,7 +88,7 @@ $<HTMLFormElement>('create').onsubmit = async (event) => {
   const languages = pairSelects.map((select) => select.value);
   if (!isPair(languages)) return; // the browser has already said why
   localStorage.setItem('pair', languages.join('+'));
-  const opened = await waitFor(event.target as HTMLFormElement, ask({ type: 'create', languages }));
+  const opened = await waitFor(event.target as HTMLFormElement, createRoom(languages));
   if (!opened) return;
   created = opened.code;
   goTo(opened);
@@ -97,14 +99,12 @@ $<HTMLFormElement>('find').onsubmit = async (event) => {
   const form = event.target as HTMLFormElement;
   const text = codeInput.value;
   const { code, languages } = text.includes('#') ? readLink(text) : { code: tidyCode(text) };
-  if (!isCode(code)) return complain(form, `A room code has 12 digits, but this has ${code.replace(/\D/g, '').length}.`);
+  const problem = problemWith(code);
+  if (problem) return complain(form, problem);
   if (languages) return goTo({ code, languages });
   const unknown = 'There is no room with this code. Check it, or ask for the invite link.';
-  const found = await waitFor(form, ask({ type: 'find', room: code }), unknown);
-  if (!found) return;
-  // The server can be newer than this page, which would then ask again and again.
-  if (isPair(found.languages)) goTo(found);
-  else complain(form, 'This page does not know the languages of this room. Try reloading it.');
+  const found = await waitFor(form, findRoom(code), unknown);
+  if (found) goTo(found);
 };
 
 function goTo({ code, languages }: { code: string; languages: Pair }): void {
@@ -206,7 +206,7 @@ function describeModel(): void {
 
 // ---- Which page ----
 
-/** An invite link ends in "#", the room and its two languages: "#4829-3710-5620+en+ja". */
+/** An invite link ends in "#", the room and its two languages: "#k7mq-x2fp-9rtd+en+ja". */
 function readLink(link: string): { code: string; languages?: Pair } {
   const [code = '', ...rest] = linkIn(link).split('+');
   const languages = rest.map((part) => part.toLowerCase());
@@ -219,16 +219,6 @@ function linkIn(text: string): string {
   return /^[a-z0-9+-]*/i.exec(end)![0];
 }
 
-/** Accepts what people type on a phone or a Japanese keyboard: "４８２９ ３７１０ ５６２０". */
-function tidyCode(text: string): string {
-  const latin = text.replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15)); // from Arabic and Persian
-  const plain = latin.normalize('NFKC').trim().toLowerCase();
-  const digits = plain.replace(/\D/g, '');
-  return digits.length === 12 ? digits.replace(/(....)(?=.)/g, '$1-') : plain;
-}
-
-const isCode = (code: string) => /^\d{4}-\d{4}-\d{4}$/.test(code);
-
 /**
  * The address says which room it is, and the browser's history whether somebody has entered it. So "Back" leaves a
  * room, and a reload does not.
@@ -240,7 +230,7 @@ function route(notice = ''): void {
   const left = client && room;
   if (client) closeRoom();
   // A room without its languages is like a code that somebody has typed, so the server has to know the rest.
-  const isWhole = isCode(link.code) && link.languages;
+  const isWhole = !problemWith(link.code) && link.languages;
   if (link.code && !isWhole) history.replaceState(null, '', location.pathname);
   room = isWhole ? link.code : '';
   if (link.languages) pair = link.languages;
@@ -250,19 +240,20 @@ function route(notice = ''): void {
   roomView.hidden = true;
   lobby.hidden = false;
   startPage.hidden = !!room;
+  $('promise').hidden = !!room; // the join page says it in a few words
   joinPage.hidden = !room;
-  if (link.code && !isCode(link.code)) notice = 'This invite link is not complete. Ask for it again, or type the room code.';
+  if (link.code && problemWith(link.code)) notice = 'This invite link is not complete. Ask for it again, or type the room code.';
   else if (link.code && !isWhole) {
     codeInput.value = link.code;
     $<HTMLFormElement>('find').requestSubmit();
   }
-  if (room && !isSecureContext) {
-    $<HTMLButtonElement>('speak').disabled = true;
-    notice ||= 'Browsers only allow the microphone on https:// pages. On this address you can only read along.';
+  if (!isSecureContext) {
+    for (const button of lobby.querySelectorAll('button')) button.disabled = true;
+    notice = 'Browsers only allow encryption and the microphone on https:// pages, so rooms do not open on this address.';
   }
   $('lobby-notice').textContent = notice;
   $('lobby-notice').hidden = !notice;
-  document.title = room ? `Room ${room} – Tabtitles` : 'Tabtitles';
+  document.title = room ? `Room ${room} – Tabtitles` : START_TITLE;
   $('join-title').textContent =
     room === left && !notice ? `You left room ${room}`
     : room === created ? `Room ${room} is ready`
@@ -515,7 +506,7 @@ let recent: { plan?: Plan; steps: { at: number; loaded: number }[] } = { steps: 
 
 micButton.onclick = () => {
   if (micOn) captioner.stop();
-  else if (nameInput.value.trim() || !isSecureContext) startCaptions(); // which says what the problem is
+  else if (nameInput.value.trim()) startCaptions();
   else leave('Enter your name to speak.'); // reading along does not need one
 };
 $('leave').onclick = () => history.back(); // to the join page, which is always the step before a room

@@ -3,10 +3,28 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tabtitles</title>
-    <meta name="description" content="Live subtitles in two languages, made in your browser tab. Talk, and everyone in the room reads along." />
+    <title>Tabtitles – live subtitles in two languages</title>
+    <meta
+      name="description"
+      content="Talk, and everyone in the room reads along in two languages. Made in your browser tab: free, without an account, and the server cannot listen in or read the conversation."
+    />
     <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0c0d10" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <!-- What messengers and social networks show for a link. vite.config.ts adds the addresses. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Tabtitles" />
+    <meta property="og:title" content="Live subtitles in two languages" />
+    <meta
+      property="og:description"
+      content="Talk, and everyone in the room reads along. Made in your browser tab. The server cannot listen in or read the conversation."
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Subtitles in English and Japanese, in a different colour for each speaker" />
+    <meta name="twitter:card" content="summary_large_image" />
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
@@ -14,8 +32,11 @@
       <div id="forms">
         <h1>Tabtitles</h1>
         <p>
-          Live subtitles in two languages, made in your browser tab. Talk, and everyone in the room reads along. Only
-          the text is sent, never your voice.
+          Live subtitles in two languages, made in your browser tab. Talk, and everyone in the room reads along.
+        </p>
+        <p id="promise" hidden>
+          The server cannot listen in or read the conversation. Your voice never leaves your device, and the text is
+          encrypted for the people in the room.
         </p>
         <p class="notice" id="lobby-notice" role="alert" hidden></p>
 
@@ -39,14 +60,14 @@
             <label for="room-code">Room code</label>
             <input
               id="room-code"
-              inputmode="numeric"
+              inputmode="url"
               autocapitalize="none"
               autocomplete="off"
               spellcheck="false"
               aria-describedby="room-hint"
               required
             />
-            <p class="hint" id="room-hint">12 digits. You can also paste the invite link.</p>
+            <p class="hint" id="room-hint">12 letters and digits. You can also paste the invite link.</p>
             <p class="notice" role="alert" hidden></p>
             <div class="actions"><button>Join</button></div>
           </form>
@@ -57,8 +78,8 @@
           <p id="join-languages"></p>
           <div class="actions"><button type="button" class="copy-link">Copy invite link</button></div>
           <p class="hint">
-            Anyone with the link or the code can join and read what was said. The captions are deleted 10 minutes after
-            the last person has left.
+            Anyone with the link or the code can join and read what was said, but the server cannot. The captions are deleted
+            10 minutes after the last person has left.
           </p>
 
           <label for="name">Your name</label>

@@ -6,17 +6,30 @@ import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
-import type { WebSocketServer } from 'ws';
+import { WebSocketServer } from 'ws';
 import { attachRelay } from '../server/relay.ts';
-import type { Caption } from '../shared/protocol.ts';
-import { RoomClient, ask } from '../src/room-client.ts';
+import { Rooms } from '../server/rooms.ts';
+import { LIMITS, PURPOSE, type Caption, type Person } from '../shared/protocol.ts';
+import { RoomClient, createRoom, findRoom } from '../src/room-client.ts';
+import { newCode, problemWith, roomKeys, tidyCode } from '../src/room-keys.ts';
 
 let server: Server;
 let relay: WebSocketServer;
+const rooms = new Rooms();
+/** Everything that went through the server, in both directions. */
+let traffic = '';
 
 before(async () => {
   server = createServer();
-  relay = attachRelay(server);
+  relay = attachRelay(server, rooms);
+  relay.on('connection', (socket) => {
+    socket.on('message', (data) => (traffic += data));
+    const { send } = socket;
+    socket.send = (data: string) => {
+      traffic += data;
+      send.call(socket, data, {});
+    };
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const stored = new Map<string, string>();
@@ -35,13 +48,20 @@ after(() => {
 
 class Speaker {
   received: Caption[] = [];
+  /** Those that were there before. */
+  earlier: Caption[] = [];
+  people: Person[] = [];
   #welcomed = Promise.withResolvers<void>();
   client: RoomClient;
 
-  constructor(room: string) {
-    this.client = new RoomClient(room, 'Ann', ['en', 'ja'], {
-      welcome: () => this.#welcomed.resolve(),
-      people() {},
+  constructor(room: string, name = 'Ann') {
+    this.client = new RoomClient(room, name, ['en', 'ja'], {
+      welcome: ({ people, captions }) => {
+        this.people = people;
+        this.earlier = captions;
+        this.#welcomed.resolve();
+      },
+      people: (people) => (this.people = people),
       caption: (caption) => this.received.push(caption),
       offline: () => (this.#welcomed = Promise.withResolvers()),
     });
@@ -61,7 +81,7 @@ async function until(condition: () => boolean): Promise<void> {
 const dropConnections = () => relay.clients.forEach((socket) => socket.terminate());
 
 test('everything said during a long outage arrives once, in order', { timeout: 20_000 }, async () => {
-  const ann = new Speaker('room-outage');
+  const ann = new Speaker(newCode());
   await ann.online();
   dropConnections();
   // More than the relay accepts in one go, so it closes the connection a few times on the way.
@@ -72,8 +92,8 @@ test('everything said during a long outage arrives once, in order', { timeout: 2
   ann.client.leave();
 });
 
-test('a caption is not sent again after it arrived, even if the relay had to shorten it', { timeout: 20_000 }, async () => {
-  const ann = new Speaker('room-again');
+test('a caption is not sent again after it arrived, even if it had to be shortened', { timeout: 20_000 }, async () => {
+  const ann = new Speaker(newCode());
   await ann.online();
   ann.say('u1', 'word '.repeat(3000));
   ann.say('u2', ' two\n lines ');
@@ -91,7 +111,7 @@ test('a caption is not sent again after it arrived, even if the relay had to sho
 });
 
 test('a translation that was made during an outage still arrives', { timeout: 20_000 }, async () => {
-  const ann = new Speaker('room-translated');
+  const ann = new Speaker(newCode());
   await ann.online();
   ann.say('u1', 'Good morning.');
   await until(() => ann.received.length === 1);
@@ -104,7 +124,7 @@ test('a translation that was made during an outage still arrives', { timeout: 20
 });
 
 test('what is said while joining again comes after what was said during the outage', { timeout: 20_000 }, async () => {
-  const ann = new Speaker('room-order');
+  const ann = new Speaker(newCode());
   await ann.online();
   dropConnections();
   await until(() => relay.clients.size === 0);
@@ -120,10 +140,82 @@ test('what is said while joining again comes after what was said during the outa
   ann.client.leave();
 });
 
-test('the page can create a room and ask about one, and learns why if it cannot', async () => {
-  const { code, languages } = (await ask({ type: 'create', languages: ['en', 'ja'] }))!;
-  assert.deepEqual(languages, ['en', 'ja']);
-  assert.deepEqual(await ask({ type: 'find', room: code }), { code, languages });
-  assert.equal(await ask({ type: 'find', room: '0000-0000-0000' }), undefined);
-  await assert.rejects(ask({ type: 'nonsense' } as never), /Try reloading/);
+test('the page can create a room and ask about one, and learns why if it cannot', async (t) => {
+  const { code, languages } = await createRoom(['ko', 'ja']);
+  assert.equal(problemWith(code), '');
+  assert.deepEqual(languages, ['ko', 'ja']);
+  assert.deepEqual(await findRoom(code), { code, languages });
+  assert.equal(await findRoom(newCode()), undefined);
+
+  const { id, seal } = await roomKeys(newCode());
+  t.mock.method(rooms, 'find', () => seal(['xx', 'yy'], PURPOSE.languages));
+  await assert.rejects(findRoom(newCode()), /Try reloading/, 'another room');
+  assert.match(id, LIMITS.roomPattern);
+});
+
+test('the server never sees the code, nor anything that somebody says', { timeout: 20_000 }, async () => {
+  const { code } = await createRoom(['en', 'ja']);
+  const [ann, ben] = [new Speaker(code, 'Annabel'), new Speaker(code, 'Benedict')];
+  await Promise.all([ann.online(), ben.online()]);
+  traffic = '';
+  await until(() => ann.people.length === 2 && ben.people.length === 2);
+  assert.deepEqual(ann.people.map((p) => p.name).sort(), ['Annabel', 'Benedict']);
+  ann.say('u1', 'Nobody else knows.', '誰も知りません。');
+  await until(() => ben.received.length === 1);
+  const [{ name, text, translation, lang, final }] = ben.received as [Caption];
+  assert.deepEqual([name, text, translation, lang, final], ['Annabel', 'Nobody else knows.', '誰も知りません。', 'en', true]);
+
+  const cat = new Speaker(code, 'Catherine');
+  await cat.online();
+  assert.deepEqual(cat.earlier.map((c) => [c.name, c.text]), [['Annabel', 'Nobody else knows.']], 'also the history');
+  for (const { client } of [ann, ben, cat]) client.leave();
+
+  const { id } = await roomKeys(code);
+  assert.ok(traffic.includes(id));
+  const decoded = traffic.replace(/[A-Za-z0-9+/]{40,}=*/g, (part) => part + Buffer.from(part, 'base64').toString());
+  for (const secret of [code, code.replaceAll('-', ''), 'Annabel', 'Benedict', 'Catherine', 'Nobody', '誰も', '"en"']) {
+    assert.ok(!decoded.includes(secret), secret);
+  }
+});
+
+test('the longest texts in any script still get through', { timeout: 20_000 }, async () => {
+  const ann = new Speaker(newCode(), '😀'.repeat(50));
+  await ann.online();
+  const long = '😀"'.repeat(1000);
+  ann.say('u1', long, long);
+  await until(() => ann.received.length === 1);
+  const [{ name, text, translation }] = ann.received as [Caption];
+  assert.deepEqual([name, text, translation].map((s) => [...s!].length), [40, 1000, 1000]);
+  ann.client.leave();
+});
+
+test('what was sealed for one place cannot be opened in another', async () => {
+  const [ours, theirs] = await Promise.all([roomKeys(newCode()), roomKeys(newCode())]);
+  assert.notEqual(ours.id, theirs.id);
+  const sealed = await ours.seal({ text: 'yes' }, PURPOSE.caption('ann', 'u1'));
+  assert.deepEqual(await ours.open(sealed, PURPOSE.caption('ann', 'u1')), { text: 'yes' });
+  assert.equal(await ours.open(sealed, PURPOSE.caption('ben', 'u1')), undefined, 'said by somebody else');
+  assert.equal(await theirs.open(sealed, PURPOSE.caption('ann', 'u1')), undefined, 'another room');
+  const changed = sealed.slice(0, 30) + (sealed[30] === 'A' ? 'B' : 'A') + sealed.slice(31);
+  assert.equal(await ours.open(changed, PURPOSE.caption('ann', 'u1')), undefined);
+  assert.equal(await ours.open('not base64!', PURPOSE.name), undefined);
+
+  const again = await ours.seal({ text: 'yes' }, PURPOSE.caption('ann', 'u1'));
+  assert.notEqual(again, sealed, 'nobody can see that it is the same text');
+  assert.equal((await ours.seal('a longer one', PURPOSE.name)).length, (await ours.seal('short', PURPOSE.name)).length);
+});
+
+test('the keys of a code stay the same, or people with an older page would be alone in the room', async () => {
+  assert.equal((await roomKeys('k7mq-x2fp-9rtd')).id, '1482c4caeecf2d0ace65fecaeec1a3de');
+});
+
+test('codes can be typed in many ways, and mistakes are explained', () => {
+  assert.match(newCode(), /^[2-9b-z]{4}-[2-9b-z]{4}-[2-9b-z]{4}$/);
+  for (const typed of ['k7mqx2fp9rtd', ' K7MQ X2FP 9RTD ', 'Ｋ７ＭＱ　ｘ２ｆｐー９ｒｔｄ', 'k٧mq-x٢fp-٩rtd']) {
+    assert.equal(tidyCode(typed), 'k7mq-x2fp-9rtd');
+  }
+  assert.equal(problemWith('k7mq-x2fp-9rtd'), '');
+  assert.match(problemWith(tidyCode('k7mq-x2fp-9rt')), /12 letters and digits, but this has 11/);
+  assert.match(problemWith(tidyCode('会議室')), /but this has 0/);
+  assert.match(problemWith(tidyCode('k0mq-x2fp-9rtd')), /never contain “0”/);
 });

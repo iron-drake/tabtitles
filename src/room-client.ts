@@ -1,21 +1,27 @@
 // Connection to the relay server. Reconnects by itself, and makes sure that finished captions
-// spoken during an outage still arrive.
+// spoken during an outage still arrive. Encrypts what the server passes on, and checks what others have sent.
 
-import type { Pair } from '../shared/languages.ts';
+import { isLanguage, isPair, type Pair } from '../shared/languages.ts';
 import {
   CLOSE,
   LIMITS,
+  PURPOSE,
   clean,
   type Caption,
   type ClientMessage,
   type MicState,
+  type CaptionContent,
   type OwnCaption,
+  type Person,
+  type SealedCaption,
+  type SealedPerson,
   type ServerMessage,
 } from '../shared/protocol.ts';
+import { newCode, roomKeys, type RoomKeys } from './room-keys.ts';
 
 export interface RoomEvents {
-  welcome(message: Extract<ServerMessage, { type: 'welcome' }>): void;
-  people(people: Extract<ServerMessage, { type: 'people' }>['people']): void;
+  welcome(room: { you: string; languages: Pair; people: Person[]; captions: Caption[] }): void;
+  people(people: Person[]): void;
   caption(caption: Caption): void;
   /** `ended` explains why there will be no further attempts. */
   offline(ended?: string): void;
@@ -32,6 +38,8 @@ const ENDED: Record<number, string> = {
   [CLOSE.BAD_MESSAGE]: 'The server did not understand this page. Try reloading it.',
 };
 
+const NEWER_ROOM = 'This page does not know the languages of this room. Try reloading it.';
+
 const connect = () => new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
 
 /** Other reasons than a bad connection for not getting an answer. */
@@ -41,8 +49,32 @@ const REFUSED: Record<number, string> = {
   1011: 'The server cannot look up codes at the moment. Use the invite link, or try again in a minute.',
 };
 
-/** Opens a room, or asks about one, without joining it. Rejects with a message for people. */
-export function ask(question: Extract<ClientMessage, { type: 'create' | 'find' }>): Promise<Extract<ServerMessage, { type: 'room' }>['found']> {
+export interface FoundRoom {
+  code: string;
+  languages: Pair;
+}
+
+/** Opens a new room. Rejects with a message for people. */
+export async function createRoom(languages: Pair): Promise<FoundRoom> {
+  const code = newCode();
+  const { id, seal } = await roomKeys(code);
+  await ask({ type: 'create', room: id, languages: await seal(languages, PURPOSE.languages) });
+  return { code, languages };
+}
+
+/** Asks about a room without joining it. Undefined if there is none with this code. Rejects with a message for people. */
+export async function findRoom(code: string): Promise<FoundRoom | undefined> {
+  const { id, open } = await roomKeys(code);
+  const found = await ask({ type: 'find', room: id });
+  if (!found) return undefined;
+  const languages = await open(found.languages, PURPOSE.languages);
+  if (!isPair(languages)) throw new Error(NEWER_ROOM);
+  return { code, languages };
+}
+
+type Answer = Extract<ServerMessage, { type: 'room' }>['found'];
+
+function ask(question: Extract<ClientMessage, { type: 'create' | 'find' }>): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const socket = connect();
     const giveUp = (why = 'The server does not answer. Check your internet connection and try again.') => {
@@ -73,8 +105,12 @@ export class RoomClient {
   #mic: MicState = 'off';
   /** Finished captions that the server has not sent back yet. */
   #unconfirmed = new Map<string, OwnCaption>();
+  /** Encrypting and decrypting take a moment each, but everything has to stay in order. */
+  #outgoing = Promise.resolve();
+  #incoming = Promise.resolve();
   #you = '';
 
+  /** `room` is its code. */
   constructor(room: string, name: string, languages: Pair, events: RoomEvents) {
     this.#room = room;
     this.#name = name;
@@ -85,11 +121,11 @@ export class RoomClient {
   }
 
   caption({ id, text, final, lang, translation }: OwnCaption): void {
-    // The same clean-up as on the server, so that we recognise our caption when it comes back.
+    // The same clean-up as on arrival, so that we recognise our caption when it comes back.
     const caption = { id, text: clean(text, LIMITS.text), final, lang, translation: clean(translation, LIMITS.text) || undefined };
     if (final) this.#unconfirmed.set(id, caption);
     // Before the welcome, sentences from an outage are still waiting here, and they have to go first.
-    if (this.#welcomed) this.#send({ type: 'caption', ...caption });
+    if (this.#welcomed) this.#sendCaption(caption);
   }
 
   mic(mic: MicState): void {
@@ -103,7 +139,7 @@ export class RoomClient {
     clearTimeout(this.#timer);
     const socket = this.#socket;
     this.#socket = null;
-    socket?.close(1000);
+    void this.#outgoing.then(() => socket?.close(1000)); // after what is still being encrypted
   }
 
   // The token identifies this tab to the server, so that a reload or reconnect is not a new person.
@@ -118,47 +154,77 @@ export class RoomClient {
     this.#expectMessage();
     socket.onopen = () => {
       const token = sessionStorage.getItem(this.#tokenKey) ?? undefined;
-      this.#send({ type: 'join', room: this.#room, name: this.#name, token, languages: this.#languages });
+      this.#send(async ({ id, seal }) => ({
+        type: 'join',
+        room: id,
+        name: await seal(this.#name, PURPOSE.name),
+        token,
+        languages: await seal(this.#languages, PURPOSE.languages),
+      }));
     };
     socket.onmessage = ({ data }) => {
       if (socket !== this.#socket) return;
       this.#expectMessage();
-      this.#receive(JSON.parse(data));
+      this.#inOrder(socket, async () => this.#read(JSON.parse(data), await roomKeys(this.#room)));
     };
-    socket.onclose = ({ code }) => {
-      if (socket === this.#socket) this.#lost(ENDED[code]);
-    };
+    // After the messages that came before it.
+    socket.onclose = ({ code }) => this.#inOrder(socket, async () => () => this.#lost(ENDED[code]));
   }
 
-  #receive(message: ServerMessage): void {
+  #inOrder(socket: WebSocket, read: () => Promise<() => void>): void {
+    this.#incoming = this.#incoming.then(async () => {
+      try {
+        const act = await read();
+        if (socket === this.#socket) act(); // or it was closed in the meantime
+      } catch (error) {
+        console.error('A message could not be handled.', error); // must not hold up the next ones
+      }
+    });
+  }
+
+  /** Decrypts a message. Returns what to do about it. */
+  async #read(message: ServerMessage, keys: RoomKeys): Promise<() => void> {
     switch (message.type) {
       case 'welcome': {
-        this.#welcomed = true;
-        this.#attempts = 0;
-        this.#you = message.you;
-        this.#languages = message.languages;
-        sessionStorage.setItem(this.#tokenKey, message.token);
-        message.captions.forEach((caption) => this.#confirm(caption));
-        // Of our own sentences the server may only have the part from before the connection broke.
-        const captions = message.captions.filter(
-          ({ speaker, final, id }) => speaker !== this.#you || (final && !this.#unconfirmed.has(id)),
-        );
-        this.#events.welcome({ ...message, captions });
-        if (this.#mic !== 'off') this.#send({ type: 'mic', mic: this.#mic });
-        for (const caption of this.#unconfirmed.values()) this.#send({ type: 'caption', ...caption });
-        break;
+        const languages = await keys.open(message.languages, PURPOSE.languages);
+        if (!isPair(languages)) return () => this.#lost(NEWER_ROOM);
+        const people = await readPeople(message.people, keys);
+        const captions = await Promise.all(message.captions.map((caption) => readCaption(caption, keys)));
+        return () => this.#welcome({ ...message, languages, people, captions: captions.filter((caption) => !!caption) });
       }
-      case 'people':
-        this.#events.people(message.people);
-        break;
-      case 'caption':
-        this.#confirm(message.caption);
-        this.#events.caption(message.caption);
-        break;
+      case 'people': {
+        const people = await readPeople(message.people, keys);
+        return () => this.#events.people(people);
+      }
+      case 'caption': {
+        const caption = await readCaption(message.caption, keys);
+        return () => {
+          if (!caption) return;
+          this.#confirm(caption);
+          this.#events.caption(caption);
+        };
+      }
       case 'ping':
-        this.#send({ type: 'pong' });
-        break;
+        return () => this.#send({ type: 'pong' });
+      default:
+        return () => {};
     }
+  }
+
+  #welcome(room: Parameters<RoomEvents['welcome']>[0] & { token: string }): void {
+    this.#welcomed = true;
+    this.#attempts = 0;
+    this.#you = room.you;
+    this.#languages = room.languages;
+    sessionStorage.setItem(this.#tokenKey, room.token);
+    room.captions.forEach((caption) => this.#confirm(caption));
+    // Of our own sentences the server may only have the part from before the connection broke.
+    const captions = room.captions.filter(
+      ({ speaker, final, id }) => speaker !== this.#you || (final && !this.#unconfirmed.has(id)),
+    );
+    this.#events.welcome({ ...room, captions });
+    if (this.#mic !== 'off') this.#send({ type: 'mic', mic: this.#mic });
+    for (const caption of this.#unconfirmed.values()) this.#sendCaption(caption);
   }
 
   #confirm({ id, speaker, text, final, translation }: Caption): void {
@@ -166,8 +232,23 @@ export class RoomClient {
     if (final && speaker === this.#you && text === ours?.text && translation === ours.translation) this.#unconfirmed.delete(id);
   }
 
-  #send(message: ClientMessage): void {
-    if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(message));
+  #sendCaption({ id, text, final, lang, translation }: OwnCaption): void {
+    const content: CaptionContent = { name: this.#name, text, lang, translation };
+    const purpose = PURPOSE.caption(this.#you, id);
+    this.#send(async ({ seal }) => ({ type: 'caption', id, final, content: text ? await seal(content, purpose) : undefined }));
+  }
+
+  /** In the order of the calls, and only on the connection of that moment. */
+  #send(message: ClientMessage | ((keys: RoomKeys) => Promise<ClientMessage>)): void {
+    const socket = this.#socket;
+    this.#outgoing = this.#outgoing.then(async () => {
+      try {
+        const ready = typeof message === 'function' ? await message(await roomKeys(this.#room)) : message;
+        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(ready));
+      } catch (error) {
+        if (socket && socket === this.#socket) this.#lost((error as Error).message); // no encryption here at all
+      }
+    });
   }
 
   #expectMessage(): void {
@@ -192,3 +273,22 @@ export class RoomClient {
     this.#connect();
   };
 }
+
+/** Whoever has the code can send anything, so nothing in it is certain, except that the server has not changed it. */
+async function readCaption({ content, ...caption }: SealedCaption, { open }: RoomKeys): Promise<Caption | undefined> {
+  if (!content) return { ...caption, name: '', text: '', lang: '' };
+  const said = (await open(content, PURPOSE.caption(caption.speaker, caption.id))) as Record<string, unknown> | null | undefined;
+  if (!said) return undefined;
+  return {
+    ...caption,
+    name: nameOf(said.name),
+    text: clean(said.text, LIMITS.text),
+    lang: isLanguage(said.lang) ? said.lang : '',
+    translation: clean(said.translation, LIMITS.text) || undefined,
+  };
+}
+
+const readPeople = (people: SealedPerson[], { open }: RoomKeys): Promise<Person[]> =>
+  Promise.all(people.map(async (person) => ({ ...person, name: nameOf(await open(person.name, PURPOSE.name)) })));
+
+const nameOf = (value: unknown) => clean(value, LIMITS.name) || 'Guest';

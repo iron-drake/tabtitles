@@ -55,18 +55,18 @@ export async function redisStore(url: string, patience = START_MS): Promise<Stor
   await Promise.race([connected, new Promise((resolve) => setTimeout(resolve, patience))]);
 
   return {
-    async load(code) {
+    async load(id) {
       const [languages, captions] = await ask(
-        Promise.all([client.get(`${KEY}:room:${code}`), client.get(`${KEY}:captions:${code}`)]),
+        Promise.all([client.get(`${KEY}:room:${id}`), client.get(`${KEY}:captions:${id}`)]),
       );
       if (languages === null) return undefined;
-      return { languages: JSON.parse(languages), captions: JSON.parse(captions ?? '[]') };
+      return { languages, captions: JSON.parse(captions ?? '[]') };
     },
-    async save(code, { languages, captions }, keepCaptionsMs) {
+    async save(id, { languages, captions }, keepCaptionsMs) {
       await ask(
         Promise.all([
-          client.set(`${KEY}:room:${code}`, JSON.stringify(languages), expiring(KEEP_ROOM_MS)),
-          client.set(`${KEY}:captions:${code}`, JSON.stringify(captions), expiring(Math.max(1, Math.round(keepCaptionsMs)))),
+          client.set(`${KEY}:room:${id}`, languages, expiring(KEEP_ROOM_MS)),
+          client.set(`${KEY}:captions:${id}`, JSON.stringify(captions), expiring(Math.max(1, Math.round(keepCaptionsMs)))),
         ]),
       );
     },

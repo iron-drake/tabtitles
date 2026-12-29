@@ -4,8 +4,7 @@
 import type { Server } from 'node:http';
 import type { Http2SecureServer } from 'node:http2';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { isLanguage, isPair } from '../shared/languages.ts';
-import { CLOSE, LIMITS, clean, type ClientMessage, type MicState } from '../shared/protocol.ts';
+import { CLOSE, LIMITS, type ClientMessage, type MicState, type Sealed } from '../shared/protocol.ts';
 import { Rooms, type Connection, type Member, type Room } from './rooms.ts';
 
 const PING_MS = 20_000; // well under the 60 s idle timeout of common proxies
@@ -18,7 +17,7 @@ const MAX_BUFFERED_BYTES = 1_000_000;
 
 export function attachRelay(server: Server | Http2SecureServer, rooms = new Rooms()): WebSocketServer {
   // A variable, because the published types do not know closeTimeout yet and reject it in a literal.
-  const options = { noServer: true, maxPayload: 8 * 1024, closeTimeout: 5000 };
+  const options = { noServer: true, maxPayload: 16 * 1024, closeTimeout: 5000 };
   const sockets = new WebSocketServer(options);
   sockets.on('connection', (socket) => serve(socket, rooms));
   server.on('upgrade', (request, socket, head) => {
@@ -81,12 +80,12 @@ function serve(socket: WebSocket, rooms: Rooms): void {
 
   async function begin(message: Extract<ClientMessage, { type: 'create' | 'find' | 'join' }>): Promise<void> {
     if (message.type === 'create') {
-      const code = await rooms.create(message.languages);
-      if (code) connection.send({ type: 'room', found: { code, languages: message.languages } });
+      const { room, languages } = message;
+      if (await rooms.create(room, languages)) connection.send({ type: 'room', found: { languages } });
       else socket.close(CLOSE.ROOM_FULL);
     } else if (message.type === 'find') {
       const languages = await rooms.find(message.room);
-      connection.send({ type: 'room', found: languages && { code: message.room, languages } });
+      connection.send({ type: 'room', found: languages ? { languages } : undefined });
     } else {
       clearTimeout(joinTimeout);
       const room = await rooms.open(message.room, message.languages);
@@ -110,7 +109,10 @@ function serve(socket: WebSocket, rooms: Rooms): void {
 
 const MIC_STATES: readonly MicState[] = ['off', 'loading', 'listening', 'speaking'];
 
-/** Returns a well-formed message with cleaned-up text, or null. Never trust the sender's types. */
+const isSealed = (value: unknown, max: number): value is Sealed =>
+  typeof value === 'string' && value.length <= max && /^[A-Za-z0-9+/]+=*$/.test(value);
+
+/** Returns a well-formed message, or null. Never trust the sender's types. The browsers check what is encrypted. */
 function parse(data: RawData): ClientMessage | null {
   let m: Record<string, unknown>;
   try {
@@ -123,15 +125,15 @@ function parse(data: RawData): ClientMessage | null {
     case 'pong':
       return { type: 'pong' };
     case 'create':
-      return isPair(m.languages) ? { type: 'create', languages: m.languages } : null;
     case 'find':
     case 'join': {
       if (typeof m.room !== 'string' || !LIMITS.roomPattern.test(m.room)) return null;
       if (m.type === 'find') return { type: 'find', room: m.room };
-      if (!isPair(m.languages)) return null;
-      const name = clean(m.name, LIMITS.name) || 'Guest';
+      if (!isSealed(m.languages, LIMITS.label)) return null;
+      if (m.type === 'create') return { type: 'create', room: m.room, languages: m.languages };
+      if (!isSealed(m.name, LIMITS.label)) return null;
       const token = typeof m.token === 'string' && /^[\w-]{32}$/.test(m.token) ? m.token : undefined;
-      return { type: 'join', room: m.room, name, token, languages: m.languages };
+      return { type: 'join', room: m.room, name: m.name, token, languages: m.languages };
     }
     case 'mic': {
       const mic = MIC_STATES.find((s) => s === m.mic);
@@ -139,9 +141,8 @@ function parse(data: RawData): ClientMessage | null {
     }
     case 'caption': {
       if (typeof m.id !== 'string' || !/^[\w-]{1,40}$/.test(m.id)) return null;
-      const lang = isLanguage(m.lang) ? m.lang : '';
-      const translation = clean(m.translation, LIMITS.text) || undefined;
-      return { type: 'caption', id: m.id, text: clean(m.text, LIMITS.text), final: m.final === true, lang, translation };
+      if (m.content !== undefined && !isSealed(m.content, LIMITS.content)) return null;
+      return { type: 'caption', id: m.id, content: m.content, final: m.final === true };
     }
     default:
       return null;

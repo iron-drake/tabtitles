@@ -11,10 +11,10 @@ import { Rooms } from '../server/rooms.ts';
 async function goesOnWithout(url: string): Promise<void> {
   const startedAt = performance.now();
   const rooms = new Rooms(await redisStore(url, 200));
-  const code = (await rooms.create(['en', 'ja']))!;
-  assert.deepEqual(await rooms.find(code), ['en', 'ja']);
-  assert.ok(await rooms.open('1234-5678-9012', ['en', 'ja']));
-  await assert.rejects(rooms.find('0000-0000-0000'));
+  assert.ok(await rooms.create('new', 'languages'));
+  assert.equal(await rooms.find('new'), 'languages');
+  assert.ok(await rooms.open('some-room', 'languages'));
+  await assert.rejects(rooms.find('another'));
   await rooms.copy();
   assert.ok(performance.now() - startedAt < 7000);
 }
@@ -37,10 +37,10 @@ test('it answers at first and then hangs', async (t) => {
     socket.on('data', (data) => (asked += data));
   });
   await goesOnWithout(url);
-  assert.match(asked, /GET\r\n\$\d+\r\ntabtitles:1:room:1234-5678-9012/, 'it really was asked');
+  assert.match(asked, /GET\r\n\$\d+\r\ntabtitles:1:room:some-room/, 'it really was asked');
 });
 
-test('names and captions expire there soon, and codes later', async (t) => {
+test('captions expire there soon, and rooms later', async (t) => {
   const commands: string[] = [];
   const url = await fakeRedis(t, (socket) =>
     socket.on('data', (data) => {
@@ -50,7 +50,7 @@ test('names and captions expire there soon, and codes later', async (t) => {
       }
     }),
   );
-  await (await redisStore(url)).save('1234-5678-9012', { languages: ['en', 'ja'], captions: [] }, 90_000.4);
-  assert.ok(commands.includes('SET tabtitles:1:captions:1234-5678-9012 [] PX 90000'), commands.join('\n'));
-  assert.ok(commands.includes('SET tabtitles:1:room:1234-5678-9012 ["en","ja"] PX 604800000'));
+  await (await redisStore(url)).save('some-room', { languages: 'languages', captions: [] }, 90_000.4);
+  assert.ok(commands.includes('SET tabtitles:1:captions:some-room [] PX 90000'), commands.join('\n'));
+  assert.ok(commands.includes('SET tabtitles:1:room:some-room languages PX 604800000'));
 });
