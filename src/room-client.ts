@@ -120,9 +120,10 @@ export class RoomClient {
     addEventListener('online', this.#reconnectNow);
   }
 
-  caption({ id, text, final, lang, translation }: OwnCaption): void {
+  caption({ text, translation, ...others }: OwnCaption): void {
     // The same clean-up as on arrival, so that we recognise our caption when it comes back.
-    const caption = { id, text: clean(text, LIMITS.text), final, lang, translation: clean(translation, LIMITS.text) || undefined };
+    const caption = { ...others, text: clean(text, LIMITS.text), translation: clean(translation, LIMITS.text) || undefined };
+    const { id, final } = caption;
     if (final) this.#unconfirmed.set(id, caption);
     // Before the welcome, sentences from an outage are still waiting here, and they have to go first.
     if (this.#welcomed) this.#sendCaption(caption);
@@ -232,8 +233,8 @@ export class RoomClient {
     if (final && speaker === this.#you && text === ours?.text && translation === ours.translation) this.#unconfirmed.delete(id);
   }
 
-  #sendCaption({ id, text, final, lang, translation }: OwnCaption): void {
-    const content: CaptionContent = { name: this.#name, text, lang, translation };
+  #sendCaption({ id, text, final, lang, translation, at }: OwnCaption): void {
+    const content: CaptionContent = { name: this.#name, text, lang, translation, at };
     const purpose = PURPOSE.caption(this.#you, id);
     this.#send(async ({ seal }) => ({ type: 'caption', id, final, content: text ? await seal(content, purpose) : undefined }));
   }
@@ -285,8 +286,12 @@ async function readCaption({ content, ...caption }: SealedCaption, { open }: Roo
     text: clean(said.text, LIMITS.text),
     lang: isLanguage(said.lang) ? said.lang : '',
     translation: clean(said.translation, LIMITS.text) || undefined,
+    at: isTime(said.at) ? said.at : undefined,
   };
 }
+
+/** Or `Date` throws. */
+const isTime = (value: unknown): value is number => typeof value === 'number' && Math.abs(value) <= 8.64e15;
 
 const readPeople = (people: SealedPerson[], { open }: RoomKeys): Promise<Person[]> =>
   Promise.all(people.map(async (person) => ({ ...person, name: nameOf(await open(person.name, PURPOSE.name)) })));

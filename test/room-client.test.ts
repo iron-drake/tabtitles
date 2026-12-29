@@ -140,6 +140,21 @@ test('what is said while joining again comes after what was said during the outa
   ann.client.leave();
 });
 
+test('everyone sees when something was said, also those who come later', { timeout: 20_000 }, async () => {
+  const room = newCode();
+  const [ann, ben] = [new Speaker(room, 'Ann'), new Speaker(room, 'Ben')];
+  await Promise.all([ann.online(), ben.online()]);
+  const at = Date.UTC(2026, 11, 29, 6, 30);
+  const said = [at, undefined, 1e20, 'half past six' as unknown as number]; // people can send what they like
+  said.forEach((at, i) => ann.client.caption({ id: `u${i}`, text: `sentence ${i}`, final: true, lang: 'en', at }));
+  await until(() => ben.received.length === said.length);
+  assert.deepEqual(ben.received.map((c) => c.at), [at, undefined, undefined, undefined]);
+  const cat = new Speaker(room, 'Cat');
+  await cat.online();
+  assert.equal(cat.earlier[0]?.at, at);
+  for (const { client } of [ann, ben, cat]) client.leave();
+});
+
 test('the page can create a room and ask about one, and learns why if it cannot', async (t) => {
   const { code, languages } = await createRoom(['ko', 'ja']);
   assert.equal(problemWith(code), '');

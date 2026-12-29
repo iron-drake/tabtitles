@@ -30,7 +30,8 @@ const SNAPSHOT_EVERY = frames(500);
 const FIRST_SNAPSHOT = frames(1000);
 
 export type SegmentEvent =
-  | { type: 'start'; utterance: number }
+  /** So many samples of it have already been heard. */
+  | { type: 'start'; utterance: number; samples: number }
   /** The utterance so far. When `paused`, `end` follows with the same audio unless speech resumes. */
   | { type: 'snapshot'; utterance: number; audio: Float32Array; paused: boolean }
   | { type: 'end'; utterance: number; audio: Float32Array }
@@ -104,7 +105,7 @@ export class Segmenter {
     this.#quietFrom = -1;
     this.#midSentence = false;
     this.#sinceSnapshot = 0;
-    return { type: 'start', utterance: ++this.#utterance };
+    return { type: 'start', utterance: ++this.#utterance, samples: this.#frames.length * FRAME };
   }
 
   #end(): SegmentEvent {

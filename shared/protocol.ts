@@ -25,10 +25,12 @@ export interface Caption {
   lang: string;
   /** The text in the other language of the room. Follows a moment after the text itself. */
   translation?: string;
+  /** When they began to say it, in milliseconds since 1970, by the clock of their device. */
+  at?: number;
 }
 
 /** What the speaker's browser knows about a caption. The server and the room's key add the rest. */
-export type OwnCaption = Pick<Caption, 'id' | 'text' | 'final' | 'lang' | 'translation'>;
+export type OwnCaption = Pick<Caption, 'id' | 'text' | 'final' | 'lang' | 'translation' | 'at'>;
 
 // ---- What the server sees ----
 
@@ -42,7 +44,7 @@ export type SealedCaption = Pick<Caption, 'id' | 'speaker' | 'color' | 'final'> 
 
 export type OwnSealedCaption = Omit<SealedCaption, 'speaker' | 'color'>;
 
-export type CaptionContent = Pick<Caption, 'name' | 'text' | 'lang' | 'translation'>;
+export type CaptionContent = Pick<Caption, 'name' | 'text' | 'lang' | 'translation' | 'at'>;
 
 /** What each of them is sealed for. */
 export const PURPOSE = {

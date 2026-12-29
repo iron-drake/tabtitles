@@ -362,11 +362,16 @@ summary {
 .captions li:first-child {
   margin-top: 0;
 }
-.continued .name {
+.continued :is(.name, time) {
   display: none;
 }
 .name {
   font-weight: 700;
+}
+.captions time {
+  margin: 0 0.5rem; /* on both sides, because the name can be on either */
+  color: var(--muted);
+  font-size: 0.875rem;
 }
 .text {
   margin: 0;

@@ -228,6 +228,8 @@ has the current state.
   10^17 of them, so nobody finds a room by guessing. If everyone loses it, nobody can open the room again.
 - This makes captions, not calls: people do not hear each other through it. If you use it next to a video call, wear
   headphones, or your microphone will caption the others as well. The same goes for several microphones in one room.
+- The time next to a name is when they began to say it, by the clock of their device. If somebody goes on talking, it
+  appears again every minute.
 - Captions contain mistakes, and translations add their own. Do not rely on them where a wrong word does harm. A cough
   or a laugh sometimes becomes a short caption, such as "Yeah.".
 
