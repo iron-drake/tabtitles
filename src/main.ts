@@ -143,11 +143,10 @@ void thisDevice().then((found) => {
   device = found;
   describeModel();
 });
-// Only until the tab is closed. A reload would otherwise lose it, and with it the reason for the choice.
-modelSelect.value = sessionStorage.getItem('model') ?? 'auto';
+modelSelect.value = recall('model') ?? 'auto';
 if (!modelSelect.value) modelSelect.value = 'auto'; // it was one that no longer exists
 modelSelect.onchange = () => {
-  sessionStorage.setItem('model', modelSelect.value);
+  remember('model', modelSelect.value);
   describeModel();
 };
 nameInput.value = recall('name') ?? '';
@@ -544,6 +543,7 @@ const [visit] = performance.getEntriesByType('navigation') as PerformanceNavigat
 const isReload = visit?.type === 'reload' || !!(document as { wasDiscarded?: boolean }).wasDiscarded;
 const before = noticeCrash();
 const crashed = MODELS.find((model) => model === before);
+if (crashed) localStorage.removeItem('model'); // or it might crash again in every new tab
 if (!isReload && !crashed) history.replaceState(null, '');
 route(); // at the end, when everything that it uses is there
 if (crashed && client) {

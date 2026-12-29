@@ -189,10 +189,12 @@ Russian, from [FLEURS](https://huggingface.co/datasets/google/fleurs). There, Ti
 
 Before Cohere's model is used, it has to transcribe a test clip correctly. If it cannot, crashes, or needs longer than
 two seconds, the same one on the CPU or TinyASR takes over, and the page says why. Everyone can also pick a model by
-hand. If the connection breaks off during a download, it goes on from there.
+hand, and the browser remembers that until the page crashes. If the connection breaks off during a download, it goes on
+from there.
 
 Phones have little memory, so there the translator is only loaded after the speech model. A page that needs too much is
-closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on.
+closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on in
+that tab.
 
 ### If your GPU is not used
 
