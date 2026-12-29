@@ -10,7 +10,7 @@ const ANSWER_MS = 1000;
 /** If everything has just been switched on, Redis may need a moment longer than this server. */
 const START_MS = 5000;
 /** Count this up when the stored values change. Those of the old version then expire by themselves. */
-const KEY = 'tabtitles:2';
+const KEY = 'tabtitles:1';
 
 export async function redisStore(url: string, patience = START_MS): Promise<Store> {
   const client = createClient({

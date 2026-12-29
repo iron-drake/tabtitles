@@ -37,7 +37,7 @@ test('it answers at first and then hangs', async (t) => {
     socket.on('data', (data) => (asked += data));
   });
   await goesOnWithout(url);
-  assert.match(asked, /GET\r\n\$\d+\r\ntabtitles:2:room:some-room/, 'it really was asked');
+  assert.match(asked, /GET\r\n\$\d+\r\ntabtitles:1:room:some-room/, 'it really was asked');
 });
 
 test('captions expire there soon, and rooms later', async (t) => {
@@ -51,6 +51,6 @@ test('captions expire there soon, and rooms later', async (t) => {
     }),
   );
   await (await redisStore(url)).save('some-room', { languages: 'languages', captions: [] }, 90_000.4);
-  assert.ok(commands.includes('SET tabtitles:2:captions:some-room [] PX 90000'), commands.join('\n'));
-  assert.ok(commands.includes('SET tabtitles:2:room:some-room languages PX 604800000'));
+  assert.ok(commands.includes('SET tabtitles:1:captions:some-room [] PX 90000'), commands.join('\n'));
+  assert.ok(commands.includes('SET tabtitles:1:room:some-room languages PX 604800000'));
 });
