@@ -2,7 +2,7 @@ import '@fontsource-variable/atkinson-hyperlegible-next';
 import './style.css';
 import { LANGUAGES, isPair, type Language, type Pair } from '../shared/languages.ts';
 import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
-import { canTellApart, languageName, preferredLanguage } from './languages.ts';
+import { languageName, preferredLanguage } from './languages.ts';
 import { Player, asFile } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
 import { problemWith, tidyCode } from './room-keys.ts';
@@ -179,7 +179,6 @@ function whyNotBest(plan: Plan): string {
   const { name, languages, usesGpu } = planOf(choice === 'auto' ? 'nanoCpu' : choice, pair);
   const unknown = pair.filter((language) => languages && !languages.includes(language));
   if (unknown.length) return ` ${name} does not know ${names(unknown)}.`;
-  if (!canTellApart(pair)) return ` ${name} cannot tell these languages apart.`;
   const [crashed] = device.crashed;
   if (crashed) return ` This page crashed while using ${onDevice(planOf(crashed, pair))}.`;
   if (usesGpu && !device.gpu) return ' The model that you picked needs a GPU.';

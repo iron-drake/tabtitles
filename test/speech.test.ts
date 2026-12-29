@@ -289,8 +289,8 @@ test('the best model for the device comes first, and the last one runs on any de
   assert.deepEqual(ids(['en', 'ja'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'auto', old), ['nanoCpu', 'tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'auto', phone), ['tiny']);
+  assert.deepEqual(ids(['en', 'de'], 'auto', laptop), ['nanoGpu', 'nanoCpu', 'tiny'], 'also with the same letters');
   assert.deepEqual(ids(['en', 'ru'], 'auto', laptop), ['tiny'], 'Cohere does not know Russian');
-  assert.deepEqual(ids(['en', 'de'], 'auto', laptop), ['tiny'], 'nor does it say which one it heard');
   // Picked by hand
   assert.deepEqual(ids(['en', 'ja'], 'tiny', laptop), ['tiny']);
   assert.deepEqual(ids(['en', 'ja'], 'nanoCpu', laptop), ['nanoCpu', 'nanoGpu', 'tiny']);

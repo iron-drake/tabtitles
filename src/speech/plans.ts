@@ -1,7 +1,6 @@
 // Which speech model runs where. Sizes are what the browser downloads the first time.
 
 import type { Language, Pair } from '../../shared/languages.ts';
-import { canTellApart } from '../languages.ts';
 import { crashedModels } from './crashes.ts';
 
 export const MODELS = ['nanoGpu', 'nanoCpu', 'tiny'] as const;
@@ -90,10 +89,9 @@ export interface Device {
   tooSlow: Partial<Record<Model, number>>;
 }
 
-/** Models to try, best first. The last one runs on any device. All of them can tell the two languages apart. */
+/** Models to try, best first. The last one runs on any device. */
 export function plansFor(pair: Pair, choice: ModelChoice, device: Device): Plan[] {
-  // Cohere's model does not say which of the two it hears, but the letters of its text can show it.
-  const knowsBoth = pair.every((language) => COHERE_NANO.languages.includes(language)) && canTellApart(pair);
+  const knowsBoth = pair.every((language) => COHERE_NANO.languages.includes(language));
   if (!knowsBoth || device.crashed.length || choice === 'tiny') return [tiny(pair)];
   const nano = [NANO_GPU, NANO_CPU].filter((plan) => device.gpu || !plan.usesGpu);
   const picked = nano.filter((plan) => plan.id === choice);

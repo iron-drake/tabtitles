@@ -49,13 +49,16 @@ room keeps its languages. If you want others, create a new one.
   from Japanese and English business dialogues, the one in Chrome was slightly closer to the human translations.
 - **Without a translation,** for example because the translator could not be loaded, the other half shows the original
   after a few seconds, in grey and marked "Not translated".
-- **How it knows the language:** Cohere's model finds out by itself if it knows both and they are written differently,
-  such as English and Japanese. In a test with 224 English and 120 Japanese recordings, it never took one for the other,
-  and with 120 of English with a Russian or Japanese accent only once. It made just as few mistakes as when it is told
-  the language. The first word or two can be in the wrong one for a moment, which is rare. In all other cases, TinyASR's
-  detector listens first. In a room with English and Japanese, it was wrong for 10 of 765 recordings when the speaker
-  had used the same language before, and for 7 % of them right after a change. The first words only appear once it is
-  clear, or after three seconds at the latest.
+- **How it knows the language:** Cohere's model finds out by itself. If the two languages are written differently, such
+  as English and Japanese, the letters of its text show which one it is. In a test with 224 English and 120 Japanese
+  recordings, that was never wrong, and with 120 of English with a Russian or Japanese accent only once. If they have
+  the same letters, such as English and German, the model names the language before it writes the text. That was never
+  wrong with 116 sentences in 9 languages, whichever of the other 8 it could have been. After only two seconds of a
+  sentence, it was wrong in 0.3 % of the cases if the speaker had used the same language before, and in 3 % right after
+  a change. Either way, it makes just as few mistakes in the text as when it is told the language. TinyASR has a
+  detector that listens first. In a room with English and Japanese, it was wrong for 10 of 765 recordings when the
+  speaker had used the same language before, and for 7 % of them right after a change. If the language is not clear yet,
+  the first words appear a little later, after three seconds at the latest.
 
 ## If the captions are bad
 
@@ -149,7 +152,7 @@ traffic can read it.
 
 ### Which model runs where
 
-| | Cohere's model knows both languages, and they are written differently | Other pairs |
+| | Cohere's model knows both languages | Other pairs |
 |---|---|---|
 | Computer | Cohere Transcribe 2 Nano (264 MB), on the GPU if possible, or TinyASR if that is too slow | TinyASR |
 | Phone | TinyASR | TinyASR |
