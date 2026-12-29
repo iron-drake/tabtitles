@@ -57,8 +57,8 @@ export interface StartOptions {
    * May still be called after `stop()`, for the last words before it.
    */
   onCaption(caption: { id: string; text: string; final: boolean; lang: Language; at: number }): void;
-  /** Names and terms that they will probably use, one per line. */
-  terms: string;
+  /** Names and terms that they will probably use, one per line. Asked again for every sentence, because they can change. */
+  terms(): string;
   /** Exactly what the speech model was given for a finished caption, just before `onCaption`. */
   onSound(id: string, samples: Float32Array): void;
   /** The `deviceId` of the one to use, if it is there. */
@@ -311,7 +311,7 @@ export class Captioner {
       if (!recognizer) return null;
       try {
         const { before, terms } = session;
-        const { text, heard } = await recognizer.transcribe(audio, session.pair, { before, terms, draft: !final && !paused });
+        const { text, heard } = await recognizer.transcribe(audio, session.pair, { before, terms: terms(), draft: !final && !paused });
         if (text) session.heard.set(utterance, heard);
         if (session === this.#session && (text || audio.length >= UNCLEAR_SAMPLES)) this.#unclear = !text;
         return text;

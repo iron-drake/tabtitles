@@ -462,8 +462,51 @@ summary {
 }
 .setting select {
   min-width: 0;
-  max-width: 16rem;
+  max-width: 12rem;
   text-overflow: ellipsis;
+}
+/* Opens above the bar, so that the captions go on beside or above it. */
+#expect summary {
+  margin: 0;
+  padding: 0.5625rem 0.875rem;
+  border: 1px solid var(--edge);
+  border-radius: 0.5rem;
+  font-weight: 600;
+  list-style: none;
+  white-space: nowrap;
+}
+#expect summary::-webkit-details-marker {
+  display: none;
+}
+#expect summary:hover {
+  border-color: var(--muted);
+}
+.panel {
+  position: absolute;
+  inset-inline-end: clamp(1rem, 3vw, 2rem);
+  bottom: calc(100% + 0.5rem);
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  width: min(26rem, 100% - 2rem);
+  padding: 0.875rem;
+  border: 1px solid var(--edge);
+  border-radius: 0.5rem;
+  background: var(--panel);
+}
+.panel label {
+  font-weight: 600;
+}
+.panel :is(textarea, .hint) {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.panel textarea {
+  height: min(12rem, 32dvh);
+  background: var(--black);
+  resize: none;
 }
 /* While listening, the outline follows the loudness of the microphone. */
 #mic.on {
@@ -532,9 +575,22 @@ summary {
     order: -1;
     flex-basis: 100%;
   }
-  .setting,
+  .setting {
+    flex-basis: 100%;
+  }
   .setting select {
     flex: 1;
+    max-width: none;
+  }
+  #expect {
+    flex: 1;
+    text-align: center;
+  }
+  #expect summary {
+    width: auto;
+  }
+  .panel {
+    text-align: start;
   }
 }
 @media (prefers-reduced-motion: reduce) {

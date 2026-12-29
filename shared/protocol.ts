@@ -46,24 +46,36 @@ export type OwnSealedCaption = Omit<SealedCaption, 'speaker' | 'color'>;
 
 export type CaptionContent = Pick<Caption, 'name' | 'text' | 'lang' | 'translation' | 'at'>;
 
+/** The names and terms to expect in a room, and how often this list has been changed. */
+export interface SealedTerms {
+  terms: Sealed;
+  edits: number;
+}
+
 /** What each of them is sealed for. */
 export const PURPOSE = {
   name: 'name',
   languages: 'languages',
+  terms: 'terms',
   caption: (speaker: string, id: string) => `caption ${speaker} ${id}`,
 } as const;
 
 /** `room` is the id that browsers make from the code. They never send the code itself. */
 export type ClientMessage =
-  /** Opens a new room with these two languages. */
-  | { type: 'create'; room: string; languages: Sealed }
+  /** Opens a new room with these two languages, and the names and terms to expect in it. */
+  | { type: 'create'; room: string; languages: Sealed; terms?: Sealed }
   /** Asks about a room without joining it. */
   | { type: 'find'; room: string }
   /**
-   * The two `languages` are those that the browser remembers. They only count if the server knows nothing about the
-   * room, for example because it was restarted.
+   * The two `languages` and the `terms` are those that the browser remembers. They only count if the server knows nothing
+   * about the room, for example because it was restarted.
    */
-  | { type: 'join'; room: string; name: Sealed; token?: string; languages: Sealed }
+  | { type: 'join'; room: string; name: Sealed; token?: string; languages: Sealed; terms?: Sealed }
+  /**
+   * Changes the list. `edits` says which one this was made from. If somebody else was faster, the server ignores it, and
+   * the browser has to put both changes together.
+   */
+  | ({ type: 'terms' } & SealedTerms)
   | { type: 'mic'; mic: MicState }
   | ({ type: 'caption' } & OwnSealedCaption)
   | { type: 'pong' };
@@ -71,7 +83,19 @@ export type ClientMessage =
 export type ServerMessage =
   /** The answer to `create` and `find`. Nothing in it means that there is no such room. */
   | { type: 'room'; found?: { languages: Sealed } }
-  | { type: 'welcome'; you: string; token: string; languages: Sealed; people: SealedPerson[]; captions: SealedCaption[] }
+  | {
+      type: 'welcome';
+      you: string;
+      token: string;
+      languages: Sealed;
+      /** Missing if nobody has ever made a list. */
+      terms?: Sealed;
+      edits: number;
+      people: SealedPerson[];
+      captions: SealedCaption[];
+    }
+  /** Somebody has changed the list. Whoever did it gets this too. */
+  | ({ type: 'terms' } & SealedTerms)
   | { type: 'people'; people: SealedPerson[] }
   | { type: 'caption'; caption: SealedCaption }
   | { type: 'ping' };
@@ -93,6 +117,11 @@ export const LIMITS = {
   content: 12_000,
   /** The same for a name alone, or the two languages. */
   label: 600,
+  /** In the list of a room, and the characters in each of them. */
+  terms: 300,
+  term: 50,
+  /** So long can the whole list be as JSON in UTF-8, or it does not fit into `content`. */
+  termsBytes: 8900,
   roomPattern: /^[0-9a-f]{32}$/,
 } as const;
 

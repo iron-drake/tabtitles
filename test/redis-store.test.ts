@@ -50,7 +50,8 @@ test('captions expire there soon, and rooms later', async (t) => {
       }
     }),
   );
-  await (await redisStore(url)).save('some-room', { languages: 'languages', captions: [] }, 90_000.4);
+  await (await redisStore(url)).save('some-room', { languages: 'languages', terms: 'terms', captions: [] }, 90_000.4);
   assert.ok(commands.includes('SET tabtitles:1:captions:some-room [] PX 90000'), commands.join('\n'));
   assert.ok(commands.includes('SET tabtitles:1:room:some-room languages PX 604800000'));
+  assert.ok(commands.includes('SET tabtitles:1:terms:some-room terms PX 604800000'));
 });

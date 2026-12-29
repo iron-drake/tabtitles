@@ -10,6 +10,7 @@ import {
   type Sealed,
   type SealedCaption,
   type SealedPerson,
+  type SealedTerms,
   type ServerMessage,
 } from '../shared/protocol.ts';
 
@@ -35,6 +36,8 @@ const COPY_AGAIN_MS = 3 * 60_000;
 /** What a room needs to go on after a restart of the server. */
 export interface SavedRoom {
   languages: Sealed;
+  /** Names and terms to expect. */
+  terms?: Sealed;
   /** Finished ones. */
   captions: SealedCaption[];
 }
@@ -72,21 +75,25 @@ export class Room {
   /** Everyone who is here, or lost the connection only a moment ago. */
   #members = new Map<string, Member>();
   readonly languages: Sealed;
+  #terms: Sealed | undefined;
+  /** So often have the terms been changed since the room was opened here. */
+  #edits = 0;
   #captions: SealedCaption[];
   /** Something has changed that has to outlive this process, or the last person has left. */
   #onChange: () => void;
   #forget: NodeJS.Timeout | undefined;
   #emptySince = performance.now();
 
-  constructor({ languages, captions }: SavedRoom, onChange: () => void) {
+  constructor({ languages, terms, captions }: SavedRoom, onChange: () => void) {
     this.languages = languages;
+    this.#terms = terms;
     this.#captions = captions;
     this.#onChange = onChange;
     this.#forgetSoon();
   }
 
-  get finished(): SealedCaption[] {
-    return this.#captions.filter((caption) => caption.final);
+  get saved(): SavedRoom {
+    return { languages: this.languages, terms: this.#terms, captions: this.#captions.filter((caption) => caption.final) };
   }
 
   get empty(): boolean {
@@ -98,11 +105,12 @@ export class Room {
     return this.empty ? Math.max(0, KEEP_CAPTIONS_MS - (performance.now() - this.#emptySince)) : KEEP_CAPTIONS_MS;
   }
 
-  /** Puts captions in front that the store did not deliver when the room was opened. */
-  restore(earlier: SealedCaption[]): void {
+  /** Adds what the store did not deliver when the room was opened. The captions come in front. */
+  restore({ terms, captions }: SavedRoom): void {
     const key = ({ speaker, id }: SealedCaption) => `${speaker}/${id}`;
     const known = new Set(this.#captions.map(key));
-    this.#captions = newest([...earlier.filter((caption) => !known.has(key(caption))), ...this.#captions]);
+    this.#captions = newest([...captions.filter((caption) => !known.has(key(caption))), ...this.#captions]);
+    if (terms && !this.#terms) this.setTerms({ terms, edits: this.#edits });
   }
 
   /** Returns null when the room is full. */
@@ -133,6 +141,8 @@ export class Room {
       you: member.id,
       token: member.token,
       languages: this.languages,
+      terms: this.#terms,
+      edits: this.#edits,
       people: this.people(),
       captions: this.#captions,
     });
@@ -156,6 +166,15 @@ export class Room {
     if (member.mic === mic) return;
     member.mic = mic;
     this.#broadcast({ type: 'people', people: this.people() });
+  }
+
+  /** Anyone in the room can do this. If somebody else was faster, their list is already on its way to this browser. */
+  setTerms({ terms, edits }: SealedTerms): void {
+    if (edits !== this.#edits) return;
+    this.#terms = terms;
+    this.#edits++;
+    this.#broadcast({ type: 'terms', terms, edits: this.#edits });
+    this.#onChange();
   }
 
   caption(member: Member, { id, content, final }: OwnSealedCaption): void {
@@ -234,11 +253,11 @@ export class Rooms {
   }
 
   /** Opens a new room, unless there already is one with this id. Returns false if there are too many. */
-  async create(id: string, languages: Sealed): Promise<boolean> {
+  async create(id: string, languages: Sealed, terms?: Sealed): Promise<boolean> {
     if (!this.#mayOpen()) return false;
     const known = await this.find(id).catch(() => undefined);
     if (known || this.#rooms.has(id)) return true;
-    const room = this.#open(id, { languages, captions: [] });
+    const room = this.#open(id, { languages, terms, captions: [] });
     this.#hasChanged(id);
     return !!room;
   }
@@ -249,10 +268,10 @@ export class Rooms {
   }
 
   /**
-   * The room with this id. If nobody knows it, it opens one with these languages, so that open pages
+   * The room with this id. If nobody knows it, it opens one with these languages and terms, so that open pages
    * go on after a restart. Returns null when the server is full.
    */
-  async open(id: string, languages: Sealed): Promise<Room | null> {
+  async open(id: string, languages: Sealed, terms?: Sealed): Promise<Room | null> {
     let saved: SavedRoom | undefined;
     let isSure = true;
     if (!this.#rooms.has(id)) saved = await this.#store?.load(id).catch(() => void (isSure = false));
@@ -261,7 +280,7 @@ export class Rooms {
     if (!isSure) this.#unsure.add(id);
     // Made up, or very old. Without a store, it can also be one from before a restart, and they all come back at once.
     else if (this.#store && !saved && !this.#mayOpen()) return null;
-    return this.#open(id, saved ?? { languages, captions: [] });
+    return this.#open(id, saved ?? { languages, terms, captions: [] });
   }
 
   #mayOpen(): boolean {
@@ -288,10 +307,11 @@ export class Rooms {
         if (!room || !this.#store) return void this.#unsure.delete(id);
         try {
           if (this.#unsure.has(id)) {
-            room.restore((await this.#store.load(id))?.captions ?? []); // or they would be overwritten
+            const saved = await this.#store.load(id);
+            if (saved) room.restore(saved); // or it would be overwritten
             this.#unsure.delete(id);
           }
-          await this.#store.save(id, { languages: room.languages, captions: room.finished }, room.keepCaptionsMs);
+          await this.#store.save(id, room.saved, room.keepCaptionsMs);
         } catch {
           this.#changed.add(id); // the next time
         }

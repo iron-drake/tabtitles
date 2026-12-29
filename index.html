@@ -53,6 +53,23 @@
             <p class="hint" id="pair-hint">
               People can speak either one, and read every caption in both. This cannot be changed later.
             </p>
+            <details>
+              <summary>Names and terms to expect<span class="count"></span></summary>
+              <textarea
+                id="own-terms"
+                rows="5"
+                spellcheck="false"
+                autocorrect="off"
+                autocapitalize="none"
+                autocomplete="off"
+                aria-label="Names and terms to expect"
+                aria-describedby="own-terms-hint"
+              ></textarea>
+              <p class="hint" id="own-terms-hint">
+                Names, products, jargon: one per line, up to 50 characters each. Your browser keeps them for the next room,
+                with those that people add during the conversation.
+              </p>
+            </details>
             <p class="notice" role="alert" hidden></p>
             <div class="actions"><button class="primary">Create a room</button></div>
           </form>
@@ -86,21 +103,6 @@
 
           <label for="name">Your name</label>
           <input id="name" name="name" autocomplete="nickname" maxlength="40" required />
-
-          <details id="expect">
-            <summary>Names and terms to expect</summary>
-            <textarea
-              id="terms"
-              rows="5"
-              spellcheck="false"
-              autocorrect="off"
-              autocapitalize="none"
-              autocomplete="off"
-              aria-label="Names and terms to expect"
-              aria-describedby="terms-hint"
-            ></textarea>
-            <p class="hint" id="terms-hint">Names, products, jargon: one per line. Only list what you will probably say.</p>
-          </details>
 
           <p class="hint" id="model-hint"></p>
 
@@ -172,6 +174,25 @@
             <label for="microphone">Microphone</label>
             <select id="microphone"></select>
           </div>
+          <details id="expect">
+            <summary>Names and terms<span class="count"></span></summary>
+            <div class="panel">
+              <label for="terms">Names and terms to expect</label>
+              <button id="terms-done">Done</button>
+              <textarea
+                id="terms"
+                spellcheck="false"
+                autocorrect="off"
+                autocapitalize="none"
+                autocomplete="off"
+                aria-describedby="terms-hint"
+              ></textarea>
+              <p class="hint" id="terms-hint">
+                One per line, up to 50 characters each. Everyone here can change this list, and it helps from the next
+                sentence on. Whoever created the room keeps it for the next one.
+              </p>
+            </div>
+          </details>
           <button id="leave">Leave</button>
         </div>
       </footer>

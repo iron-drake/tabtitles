@@ -5,7 +5,7 @@ import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
 import { languageName, preferredLanguage } from './languages.ts';
 import { Player, asFile } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
-import { problemWith, tidyCode } from './room-keys.ts';
+import { problemWith, roomKeys, tidyCode } from './room-keys.ts';
 import { Captioner, type Status } from './speech/captioner.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
 import {
@@ -22,6 +22,7 @@ import {
   type Plan,
   type Wish,
 } from './speech/plans.ts';
+import { merge, termsIn } from './term-list.ts';
 import { MAX_PLAYABLE, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
 import { openTranslator } from './translate/translator.ts';
@@ -31,15 +32,17 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const lobby = $('lobby');
 const startPage = $('start');
 const pairSelects = [$<HTMLSelectElement>('first-language'), $<HTMLSelectElement>('second-language')] as const;
+const ownTermsInput = $<HTMLTextAreaElement>('own-terms');
 const codeInput = $<HTMLInputElement>('room-code');
 const joinPage = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
-const termsInput = $<HTMLTextAreaElement>('terms');
 const modelSelect = $<HTMLSelectElement>('model');
 const gpuBox = $<HTMLInputElement>('gpu');
 const roomView = $('room');
 const microphoneSelect = $<HTMLSelectElement>('microphone');
 const micButton = $<HTMLButtonElement>('mic');
+const termsPanel = $<HTMLDetailsElement>('expect');
+const termsInput = $<HTMLTextAreaElement>('terms');
 const download = $<HTMLProgressElement>('download');
 
 const START_TITLE = document.title;
@@ -89,14 +92,44 @@ const UNKNOWN_ROOM = 'There is no room with this code. Check it, or ask for the 
 /** The room that this person has just created. */
 let created = '';
 
+/** The names and terms for the next room. They become more with every room that somebody creates here. */
+const ownTerms = {
+  get: () => termsIn(localStorage.getItem('terms') ?? ''),
+  set: (terms: string[]) => localStorage.setItem('terms', terms.join('\n')),
+};
+/** The ids of the last rooms that were created here. Nobody can find the code of a room from its id. */
+const ownRooms = () => localStorage.getItem('own-rooms')?.split(' ') ?? [];
+
+/** What was in each of the two fields the last time. Meanwhile, the list can have changed elsewhere. */
+const inField = new Map<HTMLTextAreaElement, string[]>();
+function fill(input: HTMLTextAreaElement, terms: string[]): void {
+  input.value = terms.join('\n');
+  inField.set(input, terms);
+  count(input, terms);
+}
+/** Makes the changes in a list that somebody has made in a field. */
+function withChanges(input: HTMLTextAreaElement, list: string[]): string[] {
+  const now = termsIn(input.value);
+  const terms = merge(inField.get(input)!, now, list);
+  inField.set(input, now);
+  count(input, terms);
+  return terms;
+}
+function count(input: HTMLTextAreaElement, { length }: string[]): void {
+  input.closest('details')!.querySelector('.count')!.textContent = length ? ` (${length})` : '';
+}
+ownTermsInput.oninput = () => ownTerms.set(withChanges(ownTermsInput, ownTerms.get()));
+
 $<HTMLFormElement>('create').onsubmit = async (event) => {
   event.preventDefault();
   const languages = pairSelects.map((select) => select.value);
   if (!isPair(languages)) return; // the browser has already said why
   localStorage.setItem('pair', languages.join('+'));
-  const opened = await waitFor(event.target as HTMLFormElement, createRoom(languages));
+  const opened = await waitFor(event.target as HTMLFormElement, createRoom(languages, ownTerms.get()));
   if (!opened) return;
   created = opened.code;
+  const { id } = await roomKeys(created);
+  localStorage.setItem('own-rooms', [...ownRooms(), id].slice(-50).join(' '));
   goTo(opened);
 };
 
@@ -158,9 +191,6 @@ modelSelect.onchange = gpuBox.onchange = () => {
   describeModel();
 };
 nameInput.value = recall('name') ?? '';
-termsInput.value = recall('terms') ?? '';
-$<HTMLDetailsElement>('expect').open = !!termsInput.value;
-termsInput.oninput = () => remember('terms', termsInput.value);
 
 joinPage.onsubmit = (event) => {
   event.preventDefault();
@@ -277,6 +307,7 @@ function route(notice = ''): void {
   if (isOpening) void lookUp(code);
   $('opening').hidden = !isOpening;
   startPage.hidden = isOpening || !!room;
+  fill(ownTermsInput, ownTerms.get());
   $('promise').hidden = startPage.hidden; // the join page says it in a few words
   joinPage.hidden = !room;
   if (isWrong) notice = 'This invite link is not complete. Ask for it again, or type the room code.';
@@ -322,6 +353,10 @@ function enterRoom(): void {
   $('room-name').textContent = room;
   openPanes();
   showStatus({ state: 'off' });
+  terms = [];
+  addedByOthers.clear();
+  fill(termsInput, terms);
+  termsPanel.open = false;
   void keepScreenOn();
 
   client = new RoomClient(room, nameInput.value, pair, {
@@ -333,6 +368,7 @@ function enterRoom(): void {
       for (const caption of captions) show(caption, true);
     },
     people: (people) => showPeople(people, me?.id),
+    terms: followTerms,
     caption(caption) {
       announcing = true;
       read(reading);
@@ -369,6 +405,58 @@ function show(caption: Caption, isOld?: boolean): void {
   const sound = caption.speaker === me?.id ? sounds.get(caption.id) : undefined;
   const play = sound && (() => player.play(sound));
   panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? play : undefined));
+}
+
+// ---- Names and terms ----
+
+/** Those of this room. */
+let terms: string[] = [];
+/** During this visit. */
+const addedByOthers = new Set<string>();
+
+function editTerms(event: Event): void {
+  if (event instanceof InputEvent && event.isComposing) return; // Japanese that is not in its final characters yet
+  const before = terms;
+  terms = withChanges(termsInput, terms);
+  client?.terms(terms, true);
+  void ifOwnRoom(() => ownTerms.set(merge(before, terms, ownTerms.get())));
+}
+termsInput.addEventListener('input', editTerms);
+termsInput.addEventListener('compositionend', editTerms);
+termsInput.onblur = () => {
+  client?.terms(terms, false);
+  fill(termsInput, terms);
+};
+$('terms-done').onclick = () => closeTerms();
+termsPanel.onkeydown = ({ key, isComposing }) => {
+  if (key === 'Escape' && !isComposing) closeTerms();
+};
+function closeTerms(): void {
+  termsPanel.open = false;
+  termsPanel.querySelector('summary')!.focus();
+}
+
+/**
+ * Others have changed the list. Whoever has created the room keeps what they add. What they delete only goes if they have
+ * added it themselves, such as a word that was not finished, or anyone could empty a list that has grown for months.
+ */
+function followTerms(list: string[]): void {
+  const added = list.filter((term) => !terms.includes(term));
+  const deleted = terms.filter((term) => !list.includes(term) && addedByOthers.delete(term));
+  terms = list;
+  // Not under the hands of somebody who is typing. Then it comes when they leave the field.
+  if (document.activeElement === termsInput && document.hasFocus()) count(termsInput, terms);
+  else fill(termsInput, terms);
+  void ifOwnRoom(() => {
+    const own = ownTerms.get();
+    for (const term of added) if (!own.includes(term)) addedByOthers.add(term);
+    ownTerms.set([...new Set([...own.filter((term) => !deleted.includes(term)), ...added])]);
+  });
+}
+
+async function ifOwnRoom(keep: () => void): Promise<void> {
+  const { id } = await roomKeys(room);
+  if (ownRooms().includes(id)) keep();
 }
 
 function leave(notice: string): void {
@@ -416,7 +504,7 @@ function startCaptions(): void {
     pair,
     wish: wish(),
     microphone: recall('microphone') ?? undefined,
-    terms: termsInput.value,
+    terms: () => terms.join('\n'),
     onSound(id, samples) {
       if (here !== client) return;
       sounds.set(id, asFile(samples));

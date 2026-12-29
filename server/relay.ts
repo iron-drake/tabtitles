@@ -67,6 +67,7 @@ function serve(socket: WebSocket, rooms: Rooms): void {
     if (!message) return socket.close(CLOSE.BAD_MESSAGE);
     if (message.type === 'mic') joined?.room.setMic(joined.member, message.mic);
     else if (message.type === 'caption') joined?.room.caption(joined.member, message);
+    else if (message.type === 'terms') joined?.room.setTerms(message);
     else if (message.type !== 'pong') {
       // Everything else is only said once, at the beginning.
       if (asked) return socket.close(CLOSE.BAD_MESSAGE);
@@ -80,15 +81,15 @@ function serve(socket: WebSocket, rooms: Rooms): void {
 
   async function begin(message: Extract<ClientMessage, { type: 'create' | 'find' | 'join' }>): Promise<void> {
     if (message.type === 'create') {
-      const { room, languages } = message;
-      if (await rooms.create(room, languages)) connection.send({ type: 'room', found: { languages } });
+      const { room, languages, terms } = message;
+      if (await rooms.create(room, languages, terms)) connection.send({ type: 'room', found: { languages } });
       else socket.close(CLOSE.ROOM_FULL);
     } else if (message.type === 'find') {
       const languages = await rooms.find(message.room);
       connection.send({ type: 'room', found: languages ? { languages } : undefined });
     } else {
       clearTimeout(joinTimeout);
-      const room = await rooms.open(message.room, message.languages);
+      const room = await rooms.open(message.room, message.languages, message.terms);
       if (socket.readyState !== socket.OPEN) return; // they did not wait
       const member = room?.join(connection, message.name, message.token);
       if (room && member) joined = { room, member };
@@ -130,11 +131,15 @@ function parse(data: RawData): ClientMessage | null {
       if (typeof m.room !== 'string' || !LIMITS.roomPattern.test(m.room)) return null;
       if (m.type === 'find') return { type: 'find', room: m.room };
       if (!isSealed(m.languages, LIMITS.label)) return null;
-      if (m.type === 'create') return { type: 'create', room: m.room, languages: m.languages };
+      if (m.terms !== undefined && !isSealed(m.terms, LIMITS.content)) return null;
+      if (m.type === 'create') return { type: 'create', room: m.room, languages: m.languages, terms: m.terms };
       if (!isSealed(m.name, LIMITS.label)) return null;
       const token = typeof m.token === 'string' && /^[\w-]{32}$/.test(m.token) ? m.token : undefined;
-      return { type: 'join', room: m.room, name: m.name, token, languages: m.languages };
+      return { type: 'join', room: m.room, name: m.name, token, languages: m.languages, terms: m.terms };
     }
+    case 'terms':
+      if (!isSealed(m.terms, LIMITS.content) || !Number.isSafeInteger(m.edits)) return null;
+      return { type: 'terms', terms: m.terms, edits: m.edits as number };
     case 'mic': {
       const mic = MIC_STATES.find((s) => s === m.mic);
       return mic ? { type: 'mic', mic } : null;
