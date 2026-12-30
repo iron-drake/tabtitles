@@ -86,6 +86,8 @@ type Job = DecodeJob & { session: Session; number: number; at: number };
 const TOO_SLOW_MS = 2000;
 /** Not one sound for this long, not even noise, means that the microphone is muted or broken. */
 const SILENT_MS = 5000;
+/** Some microphones need a moment, for example those of Bluetooth headphones. */
+const NO_NOISE_MS = 2000;
 /** If nothing has been heard of the voice detector for this long, it does not come any more. */
 const DETECTOR_MS = 60_000;
 /** Speech of this length always gives some text, unless it is in a language the model does not expect. */
@@ -178,7 +180,11 @@ export class Captioner {
     this.#session = session;
     try {
       this.#events.status({ state: 'starting', step: 'microphone' });
-      const microphone = await openMicrophone(options.microphone);
+      let microphone = await openMicrophone(options.microphone);
+      if (early && isMacSafari && !signal.aborted && (await isSilent(microphone, early))) {
+        stopTracks(microphone);
+        microphone = await openUntouched(options.microphone);
+      }
       if (signal.aborted) return stopTracks(microphone);
       signal.addEventListener('abort', () => stopTracks(microphone));
       const track = microphone.getAudioTracks()[0]!;
@@ -437,14 +443,15 @@ export class Captioner {
 }
 
 const isFirefox = navigator.userAgent.includes('Firefox');
+const isMac = navigator.userAgent.includes('Macintosh');
+const isMacSafari = isMac && navigator.vendor?.startsWith('Apple');
 
 async function openMicrophone(deviceId?: string): Promise<MediaStream> {
   if (!navigator.mediaDevices) throw new Error('browsers only allow the microphone on https:// pages and on localhost.');
   // Audio interfaces have several inputs, and the microphone can be the second. Firefox on a Mac only listens to the first
   // if a page asks for one, and gets stuck if it asks for two with echo cancellation. Other browsers mix them.
-  if (isFirefox && navigator.userAgent.includes('Macintosh')) {
-    const untouched = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 2, ...untouched, deviceId } });
+  if (isFirefox && isMac) {
+    const stream = await openUntouched(deviceId);
     if (stream.getAudioTracks()[0]!.getSettings().channelCount! > 1) return stream;
     stopTracks(stream);
   }
@@ -452,6 +459,32 @@ async function openMicrophone(deviceId?: string): Promise<MediaStream> {
     // Speech models cope with noise better than with what noise suppression does to a voice.
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true, deviceId },
   });
+}
+
+/** With all inputs of the device, which the page then mixes. */
+const openUntouched = (deviceId?: string): Promise<MediaStream> =>
+  navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 2, echoCancellation: false, noiseSuppression: false, autoGainControl: false, deviceId },
+  });
+
+/**
+ * With echo cancellation, Safari gets nothing but zeros from some audio interfaces. Real microphones always have a little
+ * noise, so this usually only takes a moment.
+ */
+async function isSilent(microphone: MediaStream, context: AudioContext): Promise<boolean> {
+  const source = context.createMediaStreamSource(microphone);
+  const analyser = context.createAnalyser();
+  source.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  const end = performance.now() + NO_NOISE_MS;
+  let silent = true;
+  while (silent && performance.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    analyser.getFloatTimeDomainData(samples);
+    silent = samples.every((sample) => sample === 0);
+  }
+  source.disconnect();
+  return silent && context.state === 'running';
 }
 
 const stopTracks = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
