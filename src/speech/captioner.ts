@@ -185,7 +185,7 @@ export class Captioner {
       track.onended = () => this.#fail(session, 'The microphone was disconnected.');
       this.#microphone = track.getSettings().deviceId ?? '';
       const context = early ?? openContext();
-      void context.resume();
+      if (!early) void context.resume();
 
       session.recognizer = this.#bestModel(session);
       session.detector = this.#openDetector(session);
