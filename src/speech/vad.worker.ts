@@ -6,7 +6,7 @@ import * as ort from 'onnxruntime-web/wasm';
 import runtimeModule from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import runtimeWasm from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import { asScript, loadFile } from '../steady-fetch.ts';
-import { FRAME, SAMPLE_RATE, Segmenter, type MidSentence } from './segmenter.ts';
+import { FRAME, SAMPLE_RATE, Segmenter, type Cut, type SegmentEvent } from './segmenter.ts';
 import modelUrl from './silero-vad-16k.onnx?url';
 
 /** Each window must be preceded by the end of the one before. Without it the model hears nothing. */
@@ -32,7 +32,7 @@ const sampleRate = new ort.Tensor('int64', [BigInt(SAMPLE_RATE)], []);
 let turn: Promise<unknown> = model;
 
 // Every message is the line to one listening session: frames of audio come in, segment events go
-// back, and the page answers when a pause turns out to be in the middle of a sentence. Null instead
+// back, and the page answers when a sentence turns out to have ended at a pause. Null instead
 // of a frame ends the session.
 self.onmessage = ({ data: line }: MessageEvent<MessagePort>) => {
   const segmenter = new Segmenter();
@@ -49,12 +49,15 @@ self.onmessage = ({ data: line }: MessageEvent<MessagePort>) => {
   }
 
   async function hear(frame: Float32Array | null): Promise<void> {
-    const events = frame ? segmenter.push(frame, await speechProbability(frame)) : segmenter.flush();
+    send(frame ? segmenter.push(frame, await speechProbability(frame)) : segmenter.flush());
+  }
+
+  function send(events: SegmentEvent[]): void {
     for (const event of events) line.postMessage(event, 'audio' in event ? [event.audio.buffer] : []);
   }
 
-  line.onmessage = ({ data }: MessageEvent<Float32Array | MidSentence | null>) => {
-    if (data && 'samples' in data) return segmenter.goesOn(data);
+  line.onmessage = ({ data }: MessageEvent<Float32Array | Cut | null>) => {
+    if (data && 'samples' in data) return send(segmenter.cut(data));
     turn = turn.then(() => hear(data));
     turn.catch(reportError);
   };

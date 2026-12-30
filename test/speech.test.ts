@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cleanText, endsSentence, isLooping, withoutLastWord } from '../src/speech/clean-text.ts';
+import { cleanText, isLooping, withoutLastWord } from '../src/speech/clean-text.ts';
 import { DecodeQueue, type DecodeJob } from '../src/speech/decode-queue.ts';
 import { LANGUAGES, type Pair } from '../shared/languages.ts';
 import { canTellApart, languageOf } from '../src/languages.ts';
 import { planOf, plansFor, thisDevice, type Device, type Wish } from '../src/speech/plans.ts';
-import { FRAME, SAMPLE_RATE, Segmenter, type SegmentEvent } from '../src/speech/segmenter.ts';
+import { FRAME, SAMPLE_RATE, Segmenter, duration, isLong, type SegmentEvent } from '../src/speech/segmenter.ts';
 
 // ---- Segmenter ----
 
@@ -14,31 +14,22 @@ const perSecond = SAMPLE_RATE / FRAME;
 type Span = [seconds: number, probability: number];
 
 /** Feeds spans of [seconds, probability]; each frame is filled with its own index for tracing. */
-function listen(spans: Span[], inMidSentence: (pause: number) => boolean): SegmentEvent[] {
+function segment(...spans: Span[]): SegmentEvent[] {
   const segmenter = new Segmenter();
-  const events: SegmentEvent[] = [];
   let index = 0;
-  let pauses = 0;
-  for (const [seconds, probability] of spans) {
-    for (let i = 0; i < Math.round(seconds * perSecond); i++) {
-      for (const event of segmenter.push(new Float32Array(FRAME).fill(index++), probability)) {
-        events.push(event);
-        if (event.type !== 'snapshot' || !event.paused || !inMidSentence(++pauses)) continue;
-        segmenter.goesOn({ utterance: event.utterance, samples: event.audio.length });
-      }
-    }
-  }
-  return events;
+  return spans.flatMap(([seconds, probability]) =>
+    Array.from({ length: Math.round(seconds * perSecond) }, () =>
+      segmenter.push(new Float32Array(FRAME).fill(index++), probability),
+    ).flat(),
+  );
 }
-/** For someone who only pauses after complete sentences. */
-const segment = (...spans: Span[]) => listen(spans, () => false);
 const seconds = (audio: Float32Array) => audio.length / SAMPLE_RATE;
 const ends = (events: SegmentEvent[]) => events.filter((e) => e.type === 'end');
 /** Compare these instead of the events: a failed comparison of audio takes gigabytes to print. */
 const types = (events: SegmentEvent[]) => events.map((e) => e.type);
 
 test('one sentence becomes one utterance with a little audio before and after it', () => {
-  const events = segment([2, 0.02], [3, 0.95], [2, 0.02]);
+  const events = segment([2, 0.02], [3, 0.95], [4, 0.02]);
   assert.equal(events[0]?.type, 'start');
   const [end, ...more] = ends(events);
   assert.equal(more.length, 0);
@@ -51,7 +42,7 @@ test('one sentence becomes one utterance with a little audio before and after it
 test('silence and clicks never produce audio to transcribe, but a quick "yes" does', () => {
   const clicks = segment([5, 0.1], [0.03, 0.9], [1, 0.05], [0.06, 0.8], [1, 0.05]);
   assert.deepEqual(types(clicks), ['start', 'discard', 'start', 'discard']);
-  assert.equal(ends(segment([2, 0.05], [0.13, 0.9], [2, 0.05])).length, 1);
+  assert.equal(ends(segment([2, 0.05], [0.13, 0.9], [4, 0.05])).length, 1);
 });
 
 test('interim snapshots start after one second and then come twice a second', () => {
@@ -62,7 +53,7 @@ test('interim snapshots start after one second and then come twice a second', ()
 });
 
 test('the snapshot taken at a pause is exactly the audio of the final utterance', () => {
-  const events = segment([2, 0.9], [2, 0.05]);
+  const events = segment([2, 0.9], [4, 0.05]);
   const paused = events.find((e) => e.type === 'snapshot' && e.paused);
   const [end] = ends(events);
   assert.ok(paused?.type === 'snapshot' && end);
@@ -71,49 +62,114 @@ test('the snapshot taken at a pause is exactly the audio of the final utterance'
   assert.ok(events.indexOf(paused) < events.indexOf(end));
 });
 
-test('a short hesitation does not end the utterance', () => {
-  assert.equal(ends(segment([2, 0.9], [0.6, 0.05], [2, 0.9], [1, 0.05])).length, 1);
-});
-
-test('someone who pauses in the middle of a sentence gets more time to go on', () => {
-  const spans: Span[] = [[2, 0.9], [1.9, 0.05], [2, 0.9], [1, 0.05]];
-  assert.equal(ends(listen(spans, () => false)).length, 2);
-  const [whole, ...more] = ends(listen(spans, (pause) => pause === 1));
+test('people can stop for up to three seconds to think, and most of the quiet is left out', () => {
+  const events = segment([2, 0.9], [2.5, 0.05], [2, 0.9], [4, 0.05]);
+  const [whole, ...more] = ends(events);
   assert.ok(whole && more.length === 0);
-  assert.ok(Math.abs(seconds(whole.audio) - 6.1) < 0.1, `got ${seconds(whole.audio)} s`);
-  assert.equal(ends(listen([[2, 0.9], [2.1, 0.05]], () => true)).length, 1, 'but not forever');
+  assert.ok(Math.abs(seconds(whole.audio) - 4.7) < 0.1, `got ${seconds(whole.audio)} s`);
+  const [pause, ...others] = whole.pauses;
+  assert.ok(pause && others.length === 0 && isLong(pause));
+  assert.ok(Math.abs(pause.quiet / SAMPLE_RATE - 2.5) < 0.05);
+  assert.ok(Math.abs(duration(whole.audio.length, whole.pauses) / SAMPLE_RATE - 6.7) < 0.1, 'it is still known how long it took');
+  const before = events.find((e) => e.type === 'snapshot' && e.paused);
+  assert.ok(before?.type === 'snapshot' && before.audio.length === pause.samples, 'there was a snapshot of what came before');
+  assert.equal(ends(segment([2, 0.9], [3.1, 0.05], [2, 0.9], [4, 0.05])).length, 2, 'but not forever');
 });
 
-test('on a slow device, an answer that comes too late changes nothing', () => {
-  const segmenter = new Segmenter();
-  const feed = (length: number, probability: number) =>
-    Array.from({ length: Math.round(length * perSecond) }, () => segmenter.push(new Float32Array(FRAME), probability)).flat();
-  const talkAndPause = () => {
-    const snapshot = [...feed(2, 0.9), ...feed(0.4, 0.05)].find((e) => e.type === 'snapshot' && e.paused);
-    assert.ok(snapshot?.type === 'snapshot');
-    return { utterance: snapshot.utterance, samples: snapshot.audio.length };
-  };
-  feed(1, 0.05);
-  const first = talkAndPause();
-  const second = talkAndPause(); // they went on before the first answer came
-  segmenter.goesOn(first);
-  assert.deepEqual(types(feed(0.5, 0.05)), ['end']);
+test('short pauses are known, but everything stays in the audio', () => {
+  const [whole] = ends(segment([2, 0.9], [0.4, 0.05], [2, 0.9], [0.1, 0.05], [1, 0.9], [4, 0.05]));
+  assert.ok(whole);
+  assert.equal(whole.pauses.length, 1);
+  assert.ok(!isLong(whole.pauses[0]!));
+  for (let i = FRAME; i < whole.audio.length; i += FRAME) assert.equal(whole.audio[i]! - whole.audio[i - FRAME]!, 1);
+});
 
-  segmenter.goesOn(second); // the utterance is already over
+test('others hear when somebody falls quiet, and when they go on', () => {
+  const events = segment([2, 0.9], [0.5, 0.05], [2, 0.9], [2, 0.05], [2, 0.9], [4, 0.05]);
+  const others = events.filter((e) => e.type !== 'snapshot');
+  assert.deepEqual(types(others), ['start', 'quiet', 'resumed', 'quiet', 'end']);
+});
+
+test('a click while somebody is thinking is forgotten', () => {
+  const [whole, ...more] = ends(segment([2, 0.9], [1, 0.05], [0.06, 0.9], [1, 0.05], [0.06, 0.9], [0.5, 0.05], [2, 0.9], [4, 0.05]));
+  assert.ok(whole && more.length === 0);
+  assert.equal(whole.pauses.length, 1);
+  assert.ok(Math.abs(whole.pauses[0]!.quiet / SAMPLE_RATE - 2.62) < 0.1, `got ${whole.pauses[0]!.quiet / SAMPLE_RATE} s`);
+  const clicks: Span[] = Array.from({ length: 8 }, (_, i) => (i % 2 ? [0.6, 0.05] : [0.06, 0.9]));
+  assert.equal(ends(segment([2, 0.9], [1, 0.05], ...clicks)).length, 1, 'and does not make the wait longer');
+});
+
+/** Feeds a segmenter bit by bit. */
+function feeder() {
+  const segmenter = new Segmenter();
+  let index = 0;
+  const feed = (length: number, probability: number) =>
+    Array.from({ length: Math.round(length * perSecond) }, () =>
+      segmenter.push(new Float32Array(FRAME).fill(index++), probability),
+    ).flat();
+  return { segmenter, feed };
+}
+
+test('when a sentence turns out to be finished, the rest becomes an utterance of its own', () => {
+  const { segmenter, feed } = feeder();
+  feed(3, 0.9);
+  feed(1.5, 0.05);
+  const snapshot = feed(1.2, 0.9).find((e) => e.type === 'snapshot');
+  assert.ok(snapshot?.type === 'snapshot');
+  const [pause] = snapshot.pauses;
+  const [end, start, ...more] = segmenter.cut({ utterance: snapshot.utterance, samples: pause!.samples });
+  assert.ok(end?.type === 'end' && start?.type === 'start' && more.length === 0);
+  assert.equal(end.audio.length, pause!.samples);
+  assert.ok(Math.abs(start.samples / SAMPLE_RATE - 1.5) < 0.1, `began ${start.samples / SAMPLE_RATE} s ago`);
+  assert.equal(start.utterance, end.utterance + 1);
+
+  const rest = feed(0.1, 0.9).find((e) => e.type === 'snapshot'); // at once, because the words were already shown
+  assert.ok(rest?.type === 'snapshot' && rest.utterance === start.utterance && rest.pauses.length === 0);
+  assert.ok(rest.audio[0]! > end.audio.at(-1)!, 'nothing twice');
   feed(1, 0.05);
-  const third = talkAndPause();
-  assert.deepEqual([third.utterance, third.samples], [first.utterance + 1, first.samples]);
-  segmenter.goesOn(first); // looks the same, but belongs to an earlier utterance
-  assert.deepEqual(types(feed(0.5, 0.05)), ['end']);
+  assert.deepEqual(types(feed(0.5, 0.9)), ['resumed']);
+  assert.equal(ends(feed(4, 0.05))[0]!.pauses.length, 1, 'and it can have pauses');
+});
+
+test('if they have fallen quiet again by then, the rest can still be transcribed', () => {
+  const { segmenter, feed } = feeder();
+  feed(3, 0.9);
+  feed(1, 0.05);
+  feed(1, 0.9);
+  const snapshot = feed(1, 0.05).find((e) => e.type === 'snapshot');
+  assert.ok(snapshot?.type === 'snapshot' && snapshot.paused);
+  const events = segmenter.cut({ utterance: snapshot.utterance, samples: snapshot.pauses[0]!.samples });
+  assert.deepEqual(types(events), ['end', 'start', 'snapshot']);
+  const rest = events.at(-1)!;
+  assert.ok(rest.type === 'snapshot' && rest.paused);
+  assert.equal(rest.audio.length, snapshot.audio.length - snapshot.pauses[0]!.samples);
+  const after = feed(3, 0.05);
+  assert.deepEqual(types(after), ['quiet', 'end']);
+  assert.equal(ends(after)[0]!.audio.length, rest.audio.length);
+});
+
+test('news of a finished sentence that comes too late changes nothing', () => {
+  const { segmenter, feed } = feeder();
+  feed(3, 0.9);
+  feed(1, 0.05);
+  const snapshot = feed(1, 0.9).find((e) => e.type === 'snapshot');
+  assert.ok(snapshot?.type === 'snapshot');
+  const cut = { utterance: snapshot.utterance, samples: snapshot.pauses[0]!.samples };
+  assert.equal(ends(feed(4, 0.05)).length, 1);
+  assert.deepEqual(segmenter.cut(cut), [], 'it is over');
+  feed(3, 0.9);
+  feed(1, 0.05);
+  feed(1, 0.9);
+  assert.deepEqual(segmenter.cut(cut), [], 'looks the same, but belongs to an earlier utterance');
 });
 
 test('unsure frames neither start speech nor end it', () => {
   assert.deepEqual(types(segment([3, 0.45])), []);
-  assert.equal(ends(segment([1, 0.9], [2, 0.45], [1, 0.9], [1, 0])).length, 1);
+  assert.equal(ends(segment([1, 0.9], [4, 0.45], [1, 0.9], [4, 0])).length, 1);
 });
 
 test('someone who never pauses is cut at their softest moment, without losing audio', () => {
-  const events = segment([14, 0.9], [0.1, 0.55], [16, 0.9], [1, 0]);
+  const events = segment([14, 0.9], [0.1, 0.55], [16, 0.9], [4, 0]);
   const parts = ends(events);
   assert.equal(parts.length, 2);
   assert.ok(Math.abs(seconds(parts[0]!.audio) - 14) < 0.1, 'cut at the dip');
@@ -138,9 +194,11 @@ test('it is known when each utterance began, also after such a cut', () => {
   assert.ok(Math.abs(began[0]! - 1.7) < 0.1 && Math.abs(began[1]! - 16) < 0.2, `began at ${began} s`);
 });
 
-test('after a long stretch, a shorter pause is enough', () => {
-  assert.equal(ends(segment([10, 0.9], [0.4, 0.05], [3, 0.9], [1, 0.05])).length, 2);
-  assert.equal(ends(segment([7.5, 0.9], [0.7, 0.05], [3, 0.9], [1, 0.05])).length, 1, 'the pause itself does not count');
+test('someone who never finishes a sentence is cut at their longest pause', () => {
+  const [first, second, ...more] = ends(segment([3, 0.9], [2, 0.05], [9, 0.9], [0.6, 0.05], [3, 0.9], [0.3, 0.05], [8, 0.9], [4, 0]));
+  assert.ok(first && second && more.length === 0);
+  assert.ok(Math.abs(seconds(first.audio) - 12.7) < 0.1, `got ${seconds(first.audio)} s. The first pause would leave too much`);
+  assert.deepEqual([first.pauses.length, second.pauses.length], [1, 1]);
 });
 
 test('turning the microphone off mid-word still ends the utterance', () => {
@@ -158,12 +216,12 @@ function fakeModel() {
   const emitted: string[] = [];
   let clock = 0;
   let finish: (failed: boolean) => void = () => {};
-  const queue = new DecodeQueue(
-    ({ audio }: DecodeJob) => {
+  const queue = new DecodeQueue<DecodeJob, string>(
+    ({ audio }) => {
       started.push(audio.length);
       return new Promise((resolve) => (finish = (failed) => resolve(failed ? null : `text${audio.length}`)));
     },
-    ({ utterance, final }, text) => emitted.push(`${utterance}:${text}${final ? '!' : ''}`),
+    ({ utterance, final }, text) => emitted.push(`${utterance}:${text ?? ''}${final ? '!' : ''}`),
     (a, b) => a.audio.length + b.audio.length <= 100,
     () => clock,
   );
@@ -225,7 +283,7 @@ test('text decoded during the pause is reused as final, whether finished or stil
   assert.deepEqual(running.emitted, ['1:text30!']);
 });
 
-test('a slow model rests between interims, but never makes a pause or a final wait', async () => {
+test('a slow model rests after interims, but never makes a pause or a final wait', async () => {
   const { add, done, started } = fakeModel();
   add(1, 10, 'interim');
   await done(2000);
@@ -235,8 +293,37 @@ test('a slow model rests between interims, but never makes a pause or a final wa
   assert.deepEqual(started, [10, 25]);
   await done(2000);
   add(2, 5, 'interim');
+  assert.deepEqual(started, [10, 25, 5], 'no rest after a pause');
   add(3, 50, 'final');
-  assert.deepEqual(started, [10, 25, 50]);
+  await done(2000);
+  assert.deepEqual(started, [10, 25, 5, 50]);
+});
+
+test('what was said before a pause is transcribed even if they go on in the meantime', async () => {
+  const { queue, add, done, started } = fakeModel();
+  add(1, 10, 'interim');
+  add(1, 20, 'paused');
+  add(1, 30, 'interim');
+  add(1, 40, 'interim');
+  await done();
+  await done();
+  assert.deepEqual(started, [10, 20, 40]);
+  add(1, 50, 'paused');
+  add(1, 60, 'interim');
+  queue.forgetInterim(); // the sentence was finished
+  await done();
+  add(2, 5, 'interim');
+  assert.deepEqual(started, [10, 20, 40, 5]);
+});
+
+test('the rest of an utterance comes before everything that waits', async () => {
+  const { queue, add, done, started } = fakeModel();
+  add(1, 10, 'final');
+  add(2, 200, 'final');
+  add(3, 5, 'interim');
+  queue.addRest({ utterance: '1b', audio: new Float32Array(7), final: true });
+  for (let i = 0; i < 3; i++) await done();
+  assert.deepEqual(started, [10, 7, 200, 5]);
 });
 
 test('finals that pile up are transcribed together, up to a limit', async () => {
@@ -419,15 +506,6 @@ test('sound effects and endless repetition are removed from transcripts', () => 
   assert.equal(cleanText(' Thanks [laughs] everyone.'), 'Thanks everyone.');
   assert.equal(cleanText('I see. '.repeat(30)), 'I see. I see. I see.');
   assert.equal(cleanText('ははははははははは'), 'ははは');
-});
-
-test('a complete sentence is told from one that goes on', () => {
-  for (const text of ['Thank you.', 'Really?', 'He said "no."', 'Er sagte: „Nein.“', 'نعم؟', '', '今日は天気がいい']) {
-    assert.ok(endsSentence(text, /[ぁ-ん]/.test(text) ? 'ja' : 'en'), text);
-  }
-  for (const text of ['So in college,', 'If you visit the Arctic', "South Korea's Jong...", 'And then…']) {
-    assert.ok(!endsSentence(text, 'en'), text);
-  }
 });
 
 test('the last word can be left out, also where words are not separated by spaces', () => {

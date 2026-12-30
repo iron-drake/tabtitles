@@ -25,12 +25,6 @@ export function withoutLastWord(text: string, language: string): string {
 
 export const wordCount = (text: string, language: string) => words(text, language).length;
 
-/** Whether the text reads like a complete sentence. Models end those with a full stop, even live. */
-export function endsSentence(text: string, language: string): boolean {
-  if (!text || ['ja', 'zh', 'th'].includes(language)) return true; // often written without one
-  return /[.?!؟।]["'”“’»）)]*$/u.test(text) && !/(\.\.\.|…)$/.test(text);
-}
-
 /** Whether the text ends in the same few tokens over and over: at least four times, and at least twelve tokens. */
 export function isLooping(tokens: bigint[]): boolean {
   for (let unit = 1; unit <= 12; unit++) {
