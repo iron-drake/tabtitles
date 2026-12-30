@@ -128,10 +128,11 @@ microphone → voice detector → speech model → text ── encrypted ──�
 1. An audio worklet cuts the microphone signal into 32 ms frames.
 2. Silero VAD decides which frames are speech. Only speech is transcribed, because speech models invent text when they
    are given silence.
-3. While someone talks, the model transcribes what they have said so far, up to twice a second. After 0.8 s of quiet
-   the caption is finished. If its text stops in the middle of a sentence, that takes 2 s, so that people can think
-   while they speak. (Only if the device is fast enough to know the text by then, and not in Japanese, Chinese and
-   Thai, which are often written without a full stop.) After 8 s of speech, any short pause finishes the caption.
+3. While someone talks, the model transcribes what they have said so far, up to twice a second. A pause does not end a
+   sentence, because people think while they speak. The models put a full stop at the end of almost everything they
+   hear, so the app waits for the next words: the model then hears what came before and after the pause together, and
+   if there is a full stop between them, a new caption begins (`src/speech/sentences.ts`). After 3 s of quiet, or 20 s
+   without the end of a sentence (12 s on a slow device), a caption is finished in any case.
 4. The speaker's browser also translates the text into the other language of the room.
 5. The text is encrypted and goes to a small Node server, which passes it to the room and keeps the last 200 captions for people who
    join late. It deletes them ten minutes after the last person has left.

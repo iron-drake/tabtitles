@@ -1,0 +1,198 @@
+// From what the voice detector hears to captions, with a pretended detector, speech model and microphone.
+
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import type { Captioner as Captioner_ } from '../src/speech/captioner.ts';
+import { SAMPLE_RATE, type Cut, type Pause, type SegmentEvent } from '../src/speech/segmenter.ts';
+import type { AsrRequest, AsrResponse } from '../src/speech/serve.ts';
+
+// Vite turns these into the address of a file.
+registerHooks({
+  resolve: (name, context, next) =>
+    /\?(worker&)?url$/.test(name) ? { url: 'data:text/javascript,export default "file"', shortCircuit: true } : next(name, context),
+});
+
+/** What the model was asked to transcribe, how many seconds, and how to answer it. */
+let asked: { seconds: number; answer(text: string): Promise<void> } | undefined;
+let detector: { send(event: SegmentEvent): void; cuts: Cut[] };
+
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+class PretendedWorker {
+  onmessage: (message: { data: AsrResponse | string }) => void = () => {};
+  constructor(_: URL, { name }: { name: string }) {
+    if (name === 'voice-detector') queueMicrotask(() => this.onmessage({ data: 'ready' }));
+  }
+  postMessage(message: AsrRequest | MessagePort) {
+    if (!('type' in message)) {
+      const cuts: Cut[] = [];
+      message.onmessage = ({ data }) => data && 'samples' in data && cuts.push(data);
+      detector = { cuts, send: (event) => message.postMessage(event) };
+    } else if (message.type === 'load') {
+      queueMicrotask(() => this.onmessage({ data: { type: 'ready', milliseconds: 100, pace: 1 } }));
+    } else {
+      asked = {
+        seconds: message.audio.length / SAMPLE_RATE,
+        answer: async (text) => {
+          asked = undefined;
+          this.onmessage({ data: { type: 'text', text, heard: { language: 'en', clear: true } } });
+          await settle();
+        },
+      };
+    }
+  }
+  terminate() {}
+}
+
+const track = { stop() {}, getSettings: () => ({ deviceId: 'one', channelCount: 1 }) };
+const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+for (const [name, value] of Object.entries({
+  navigator: { userAgent: 'Pretended', mediaDevices: { getUserMedia: async () => stream } },
+  isSecureContext: true,
+  localStorage: storage,
+  sessionStorage: storage,
+  document: { addEventListener() {} },
+  fetch: async () => new Response('file'),
+  Worker: PretendedWorker,
+  AudioContext: class {
+    audioWorklet = { addModule: async () => {} };
+    createMediaStreamSource = () => ({ connect() {} });
+    resume = async () => {};
+    close = async () => {};
+  },
+  AudioWorkletNode: class {
+    port = {};
+  },
+})) {
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+const { Captioner } = (await import('../src/speech/captioner.ts')) as { Captioner: typeof Captioner_ };
+
+/** Turns the microphone on. The captions are there in the order in which they appeared, and unfinished ones end with "…". */
+async function listen() {
+  const shown = new Map<string, string>();
+  const finished = new Set<string>();
+  const sounds: number[] = [];
+  const captioner = new Captioner({ status() {}, level() {} });
+  void captioner.start({
+    pair: ['en', 'ja'],
+    wish: { model: 'tiny', gpu: false },
+    terms: () => '',
+    onSound: (_, audio) => sounds.push(audio.length / SAMPLE_RATE),
+    onCaption({ id, text, final }) {
+      assert.match(id, /^[\w-]{1,40}$/, 'the server refuses any others');
+      assert.ok(!finished.has(id), `"${text}" comes after the end of its caption`);
+      if (final) finished.add(id);
+      if (final && !text) shown.delete(id);
+      else shown.set(id, final ? text : `${text}…`);
+    },
+  });
+  await settle();
+  const send = async (...events: SegmentEvent[]) => {
+    for (const event of events) detector.send(event);
+    await settle();
+  };
+  return { captioner, send, sounds, captions: () => [...shown.values()] };
+}
+
+const audio = (seconds: number) => new Float32Array(seconds * SAMPLE_RATE);
+const pause = (seconds: number, quiet = 1): Pause => ({ samples: seconds * SAMPLE_RATE, quiet: quiet * SAMPLE_RATE });
+const snapshot = (utterance: number, seconds: number, pauses: Pause[] = [], paused = false): SegmentEvent =>
+  ({ type: 'snapshot', utterance, audio: audio(seconds), pauses, paused });
+const start = (utterance: number): SegmentEvent => ({ type: 'start', utterance, samples: 0 });
+const end = (utterance: number, seconds: number, pauses: Pause[] = []): SegmentEvent =>
+  ({ type: 'end', utterance, audio: audio(seconds), pauses });
+/** Answers in this order, and checks what is asked. */
+async function answer(...answers: [seconds: number, text: string][]): Promise<void> {
+  for (const [seconds, text] of answers) {
+    assert.equal(asked?.seconds, seconds, `before "${text}"`);
+    await asked!.answer(text);
+  }
+}
+
+test('somebody who thinks in the middle of a sentence gets one caption', async () => {
+  const { send, captions, sounds } = await listen();
+  await send(start(1), snapshot(1, 2, [], true));
+  await answer([2, 'I went to the.']);
+  assert.deepEqual(captions(), ['I went to the.…']);
+  await send(snapshot(1, 3, [pause(2)]));
+  await answer([1, 'Station and.']);
+  assert.deepEqual(captions(), ['I went to the Station…'], 'the new words are there at once');
+  await answer([3, 'I went to the station and.']);
+  await send(snapshot(1, 5, [pause(2)], true));
+  await answer([5, 'I went to the station and met a friend.']);
+  await send(end(1, 5, [pause(2)]));
+  assert.deepEqual(captions(), ['I went to the station and met a friend.']);
+  assert.equal(asked, undefined, 'it is not transcribed again');
+  assert.deepEqual([sounds, detector.cuts], [[5], []]);
+});
+
+test('a finished sentence and the next one become two captions', async () => {
+  const { send, captions, sounds } = await listen();
+  await send(start(1), snapshot(1, 2, [], true));
+  await answer([2, 'I went home.']);
+  await send(snapshot(1, 3, [pause(2)]));
+  await answer([1, 'It was late.'], [3, 'I went home. It was late.']);
+  assert.deepEqual(captions(), ['I went home.', 'It was…'], 'without waiting for the detector');
+  assert.deepEqual(detector.cuts, [{ utterance: 1, samples: 2 * SAMPLE_RATE }]);
+
+  // This was on its way before the detector knew it. Then it goes on with the rest.
+  await send(snapshot(1, 4, [pause(2)]));
+  await answer([2, 'It was late already.']);
+  await send(end(1, 2), start(2), snapshot(2, 3, [], true));
+  await answer([3, 'It was late already, I think.']);
+  await send(end(2, 3));
+  assert.deepEqual(captions(), ['I went home.', 'It was late already, I think.']);
+  assert.deepEqual(sounds, [2, 3]);
+});
+
+test('if they stop talking before it is known, the rest is not lost', async () => {
+  const { send, captions, sounds } = await listen();
+  await send(start(1), snapshot(1, 2, [], true));
+  await answer([2, 'I went home.']);
+  await send(snapshot(1, 3, [pause(2)]));
+  await send(end(1, 4, [pause(2)])); // while the model is still busy
+  await answer([1, 'It was late.'], [3, 'I went home. It was late.'], [4, 'I went home. It was late already.'], [2, 'It was late already.']);
+  assert.deepEqual(captions(), ['I went home.', 'It was late already.']);
+  assert.equal(asked, undefined);
+  assert.deepEqual([sounds, detector.cuts], [[2, 2], []]);
+});
+
+test('a preview that takes too long does not come after the finished caption', async () => {
+  const { send, captions } = await listen();
+  await send(start(1), snapshot(1, 2, [], true));
+  await answer([2, 'I went home.']);
+  await send(snapshot(1, 2.5, [pause(2, 0.5)]));
+  await send(end(1, 2)); // cut after 20 s, for example
+  assert.deepEqual(captions(), ['I went home.']);
+  await answer([2.5, 'I went home. And.']);
+  assert.deepEqual(captions(), ['I went home.']);
+});
+
+test('if the rest was nothing after all, it disappears', async () => {
+  const { send, captions } = await listen();
+  await send(start(1), snapshot(1, 2, [], true));
+  await answer([2, 'I went home.']);
+  await send(snapshot(1, 3, [pause(2)]));
+  await answer([1, 'Yeah I.'], [3, 'I went home. Yeah I.']);
+  assert.deepEqual(captions(), ['I went home.', 'Yeah…']);
+  await send(end(1, 2), start(2), { type: 'discard', utterance: 2 });
+  assert.deepEqual(captions(), ['I went home.']);
+});
+
+test('the names of captions stay short, however long somebody talks', async () => {
+  const { send, captions } = await listen();
+  await send(start(1), snapshot(1, 2, [], true));
+  await answer([2, 'I went home.']);
+  for (let i = 1; i <= 60; i++) {
+    await send(snapshot(i, 3, [pause(2)], true));
+    await answer([1, 'It was late.'], [3, 'I went home. It was late.']);
+    await send(end(i, 2), start(i + 1), snapshot(i + 1, 2, [], true));
+    await answer([2, 'I went home.']);
+  }
+  assert.equal(captions().length, 61);
+});
