@@ -165,8 +165,13 @@ export class Captioner {
     this.#stopped = undefined;
     const abort = new AbortController();
     const { signal } = abort;
-    const context = new AudioContext({ sampleRate: SAMPLE_RATE }); // the browser converts the microphone's rate
-    signal.addEventListener('abort', () => void context.close());
+    const openContext = () => {
+      const context = new AudioContext({ sampleRate: SAMPLE_RATE }); // the browser converts the microphone's rate
+      signal.addEventListener('abort', () => void context.close());
+      return context;
+    };
+    // On a Mac with an audio interface, Firefox never starts one that is older than the microphone. Others want the click.
+    const early = isFirefox ? undefined : openContext();
     const recognizer = new Promise<never>(() => {});
     const id = Date.now().toString(36);
     const session: Session = { ...options, id, abort, recognizer, heard: new Map(), startedAt: 0 };
@@ -179,6 +184,8 @@ export class Captioner {
       const track = microphone.getAudioTracks()[0]!;
       track.onended = () => this.#fail(session, 'The microphone was disconnected.');
       this.#microphone = track.getSettings().deviceId ?? '';
+      const context = early ?? openContext();
+      if (!early) void context.resume();
 
       session.recognizer = this.#bestModel(session);
       session.detector = this.#openDetector(session);
@@ -429,8 +436,18 @@ export class Captioner {
   }
 }
 
+const isFirefox = navigator.userAgent.includes('Firefox');
+
 async function openMicrophone(deviceId?: string): Promise<MediaStream> {
   if (!navigator.mediaDevices) throw new Error('browsers only allow the microphone on https:// pages and on localhost.');
+  // Audio interfaces have several inputs, and the microphone can be the second. Firefox on a Mac only listens to the first
+  // if a page asks for one, and gets stuck if it asks for two with echo cancellation. Other browsers mix them.
+  if (isFirefox && navigator.userAgent.includes('Macintosh')) {
+    const untouched = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 2, ...untouched, deviceId } });
+    if (stream.getAudioTracks()[0]!.getSettings().channelCount! > 1) return stream;
+    stopTracks(stream);
+  }
   return navigator.mediaDevices.getUserMedia({
     // Speech models cope with noise better than with what noise suppression does to a voice.
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true, deviceId },
