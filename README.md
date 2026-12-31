@@ -313,7 +313,7 @@ has the current state.
 
 ## Licence
 
-© 2026 the Tabtitles authors. Tabtitles is free software without any warranty, under the
+© 2026 Alex Burlakov. Tabtitles is free software without any warranty, under the
 [GNU General Public License](LICENSE), version 3 or later. You may use, change and share it, as long as others get the
 source code of your version under the same licence. That includes people who only open its page, because their browsers
 get a copy of it. So `npm run build` also packs the source code into an archive, and the start page links to it. If you
