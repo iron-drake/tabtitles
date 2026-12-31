@@ -17,6 +17,9 @@ registerHooks({
 let asked: { seconds: number; answer(text: string): Promise<void> } | undefined;
 let detector: { send(event: SegmentEvent): void; cuts: Cut[] };
 
+/** Also while a test has stopped the clock. */
+const { setTimeout: realTimeout } = globalThis;
+
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
 };
@@ -109,6 +112,8 @@ const end = (utterance: number, seconds: number, pauses: Pause[] = []): SegmentE
 /** Answers in this order, and checks what is asked. */
 async function answer(...answers: [seconds: number, text: string][]): Promise<void> {
   for (const [seconds, text] of answers) {
+    // Messages between ports can take longer than it takes to settle.
+    for (let i = 0; i < 400 && !asked; i++) await new Promise((resolve) => realTimeout(resolve, 5));
     assert.equal(asked?.seconds, seconds, `before "${text}"`);
     await asked!.answer(text);
   }
