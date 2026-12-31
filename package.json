@@ -4,6 +4,7 @@
   "private": true,
   "description": "Live subtitles in two languages, made in your browser tab. Join a room, talk, and everyone reads along.",
   "license": "GPL-3.0-or-later",
+  "author": "Alex Burlakov",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/iron-drake/tabtitles.git"
