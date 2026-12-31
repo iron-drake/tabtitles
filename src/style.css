@@ -156,9 +156,11 @@ button:disabled {
 #forms a {
   color: inherit;
 }
-#forms #licence {
-  margin-top: 2rem;
+#forms :is(#author, #licence) {
   font-size: 0.9375rem;
+}
+#forms #author {
+  margin-top: 2rem;
 }
 summary {
   width: fit-content;
