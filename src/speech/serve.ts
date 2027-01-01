@@ -2,6 +2,7 @@
 // After any error a worker is finished, and the page starts a new one.
 
 import type { Language, Pair } from '../../shared/languages.ts';
+import { isWrittenIn } from '../languages.ts';
 import { Unreachable, loadFile } from '../steady-fetch.ts';
 import type { Plan } from './plans.ts';
 import selfTest from './self-test.wav?url';
@@ -19,6 +20,8 @@ export interface Circumstances {
   draft: boolean;
   /** Names and terms that they will probably use, as they have typed them. */
   terms: string;
+  /** What the people who are there may be called. */
+  names: readonly string[];
 }
 export interface Transcript {
   text: string;
@@ -44,6 +47,10 @@ export interface SpeechModel {
   /** Transcribes a clip that says "And so, my fellow Americans". Throws if that goes wrong. May return the pace. */
   test(clip: Float32Array): Promise<number | void>;
 }
+
+/** What to expect in a text in this language, one per line. */
+export const expectedIn = (language: Language, { terms, names }: Pick<Circumstances, 'terms' | 'names'>) =>
+  [...names.filter((name) => isWrittenIn(language, name)), terms].join('\n');
 
 export const reply = (message: AsrResponse) => self.postMessage(message);
 export const working = (trouble?: boolean) => reply({ type: 'working', trouble });

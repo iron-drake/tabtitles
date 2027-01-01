@@ -22,7 +22,7 @@ import {
   type Plan,
   type Wish,
 } from './speech/plans.ts';
-import { merge, termsIn } from './term-list.ts';
+import { merge, namesOf, termsIn } from './term-list.ts';
 import { MAX_PLAYABLE, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
 import { openTranslator } from './translate/translator.ts';
@@ -355,6 +355,7 @@ function enterRoom(): void {
   showStatus({ state: 'off' });
   terms = [];
   addedByOthers.clear();
+  met.clear();
   fill(termsInput, terms);
   termsPanel.open = false;
   void keepScreenOn();
@@ -413,6 +414,8 @@ function show(caption: Caption, isOld?: boolean): void {
 let terms: string[] = [];
 /** During this visit. */
 const addedByOthers = new Set<string>();
+/** Everyone who is or was here during this visit, because people also talk about those who have left. */
+const met = new Set<string>();
 
 function editTerms(event: Event): void {
   if (event instanceof InputEvent && event.isComposing) return; // Japanese that is not in its final characters yet
@@ -477,6 +480,7 @@ function closeRoom(): void {
 
 function showPeople(people: Person[], myId: string | undefined): void {
   me = people.find((person) => person.id === myId) ?? me;
+  for (const { name } of people) met.add(name);
   $('people').replaceChildren(
     ...people.map((person) => {
       const item = document.createElement('li');
@@ -505,6 +509,7 @@ function startCaptions(): void {
     wish: wish(),
     microphone: recall('microphone') ?? undefined,
     terms: () => terms.join('\n'),
+    names: () => namesOf([...met]),
     onSound(id, samples) {
       if (here !== client) return;
       sounds.set(id, asFile(samples));

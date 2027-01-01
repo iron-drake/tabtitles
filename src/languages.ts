@@ -26,6 +26,12 @@ export function languageOf(text: string, pair: Pair): Language {
   return pair.find((l) => SCRIPTS[l]?.test(text)) ?? pair.find((l) => !SCRIPTS[l]) ?? pair[0];
 }
 
+/**
+ * Whether somebody's name can be expected in a text in this language. It has to be written in its letters: in Japanese, ビル is
+ * more often a building than somebody called Bill.
+ */
+export const isWrittenIn = (language: Language, name: string) => (SCRIPTS[language] ?? /\p{Script=Latin}/u).test(name);
+
 /** The language's name in that language, such as "Deutsch" or "日本語". */
 export function languageName(language: Language): string {
   const name = new Intl.DisplayNames([language], { type: 'language' }).of(language) ?? language;

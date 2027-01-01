@@ -59,6 +59,8 @@ export interface StartOptions {
   onCaption(caption: { id: string; text: string; final: boolean; lang: Language; at: number }): void;
   /** Names and terms that they will probably use, one per line. Asked again for every sentence, because they can change. */
   terms(): string;
+  /** What the people who are there may be called. They can change, too. */
+  names(): string[];
   /** Exactly what the speech model was given for a finished caption, just before `onCaption`. */
   onSound(id: string, samples: Float32Array): void;
   /** The `deviceId` of the one to use, if it is there. */
@@ -380,7 +382,7 @@ export class Captioner {
         job.decoded = 0;
         const hear: Hear = (part, draft, before = session.before) => {
           job.decoded! += part.length;
-          return recognizer.transcribe(part, session.pair, { before, terms: session.terms(), draft });
+          return recognizer.transcribe(part, session.pair, { before, terms: session.terms(), names: session.names(), draft });
         };
         const show = (soFar: Transcript) => !job.final && this.#show(job, soFar);
         const piece = { audio, pauses, draft: !final && !paused, hurry: recognizer.milliseconds > SLOW_MS };

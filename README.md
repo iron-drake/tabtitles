@@ -68,7 +68,8 @@ room keeps its languages. If you want others, create a new one.
   knows. Many Bluetooth headphones switch to telephone quality as soon as their microphone is on. The page notices that
   and says so.
 - **If names or jargon are wrong,** put them on the list of the room, with the button "Names and terms". That helps
-  from the next sentence on. See [names and terms](#names-and-terms).
+  from the next sentence on. The names of the people in the room are expected anyway. See
+  [names and terms](#names-and-terms).
 - **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
   that knows both languages. If not, the app says why, there or on the page where you join. Phones get TinyASR,
   unless you pick another one.
@@ -169,6 +170,12 @@ decoder then writes the text in many small steps, and has to wait for the GPU af
 through WebGPU, if there is one. If the decoder needs more than 50 ms per step there, the app compares it with the CPU
 once, and from then on uses the faster one. Without a GPU, everything runs on the CPU as WebAssembly.
 
+It can write down everything, or a "clean" version, which the app asks for: without "uh", "you know" and "I mean", words
+said twice and broken-off ones. "I mean, I think so. I think, uh, it would be good" becomes "I think so. I think it
+would be good". It gets as many of the other words right as before. Repetitions that are meant stay, such as "very,
+very", and so do digits that somebody reads out one by one. If nothing is left, the app asks for everything after all,
+because "I guess." can be a whole answer. TinyASR has never written "uh", and hardly any repetitions.
+
 The browser downloads [a version of this model](https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB)
 that a private person has made smaller. On 192 recordings in 14 languages, it wrote the same words as the
 [usual one](https://huggingface.co/onnx-community/cohere-transcribe-2.0-nano-ONNX) for 178 of them. It was better for 7
@@ -224,7 +231,19 @@ CS2
 The list belongs to the room. Everyone in it can change it at any time with the button "Names and terms", also while
 somebody is talking. It then helps from the next sentence on, whoever says it. Several people can edit it at once.
 
-It also grows from room to room: the browser of whoever created the room keeps the list for the next one, with
+The names of the people in the room count as well, without being on the list. If somebody calls themselves "Alex
+Burlakov", that also goes for "Alex" and "Burlakov", and for 齋藤一郎, it goes for 齋藤. Two kinds of names are left out,
+because they are easily something else:
+
+- Short ones, with fewer than three letters or kana, or two Chinese characters or Korean syllables. With somebody called
+  Ai, every "AI" would become "Ai".
+- Those in other letters than the text. In Japanese, ビル is more often a building than somebody called Bill.
+
+In 102 recordings of English business calls in which participants are mentioned, Cohere's model got 93 % of their names
+right that way, instead of 62 %, and TinyASR 83 % instead of 47 %. With five made-up participants whom nobody mentions,
+Cohere's model never wrote a wrong name in 75 minutes of speech, and TinyASR one every ten minutes.
+
+The list also grows from room to room: the browser of whoever created the room keeps it for the next one, with
 everything that others have added. What others delete stays in there, so that nobody can empty it by accident. The
 browsers of the others keep nothing.
 
@@ -239,8 +258,9 @@ Both speech models find clearly more of these terms. In recordings that were not
 TinyASR listens for the terms while it writes. Cohere's model cannot be told what to expect, so the app takes a second
 look at what it has written (`src/speech/second-look.ts`). If some words sound like a term, or if the model would almost
 have written the term by itself, it is asked how likely it finds the sentence with the term. So "Hefty Pay" becomes
-"HepsiPay", but only if that fits what was said. In Japanese, both models often write English terms in katakana. The app
-turns them back if they sound like a term: ウェブフック becomes "Webhook".
+"HepsiPay", but only if that fits what was said. If nothing is similar, this costs no time, because the app keeps how
+likely the model found everything else while it wrote. In Japanese, both models often write English terms in katakana.
+The app turns them back if they sound like a term: ウェブフック becomes "Webhook".
 
 Names that nobody says do little harm with Cohere's model: with 40 of them, a wrong one appeared once in 48 minutes of
 calls, and three times in 47 minutes of Japanese news. With TinyASR, that is about every two minutes. A long list has

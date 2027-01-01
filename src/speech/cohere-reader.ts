@@ -1,5 +1,5 @@
 // Asks Cohere's model how likely it finds a text for a sound that it has already heard. That only takes the decoder, and
-// it reads a whole text at once, in about the time that it needs to write one word.
+// it reads a whole text at once, in about the time that it needs to write one word. What it has just written, it knows.
 
 import { DynamicCache, Tensor, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers';
 import type { Opinion, Reader } from './second-look.ts';
@@ -15,7 +15,8 @@ interface Inside {
 /** Texts that it has read, with what the decoder keeps in mind of them: numbers for every token, in several tensors. */
 interface Memory {
   tokens: readonly number[];
-  state: Record<string, Tensor>;
+  /** Missing on a GPU, where it cannot be used again. */
+  state?: Record<string, Tensor>;
   opinion: Opinion;
 }
 
@@ -34,8 +35,18 @@ export class CohereReader implements Reader {
   static listen = (model: Model, input_features: Tensor) =>
     (model as unknown as Inside)._encode_input('model', { input_features }, 'last_hidden_state');
 
-  /** `written`: all tokens that the model has written, of which the first ones are the prompt, and what it then had in mind. */
-  constructor({ model, tokenizer }: AutomaticSpeechRecognitionPipeline, sound: Tensor, written: bigint[], prompt: number, state: DynamicCache) {
+  /**
+   * `written`: all tokens that the model has written, of which the first ones are the prompt, and what it then had in mind.
+   * `scores`: those of all tokens at every step after the prompt.
+   */
+  constructor(
+    { model, tokenizer }: AutomaticSpeechRecognitionPipeline,
+    sound: Tensor,
+    written: bigint[],
+    prompt: number,
+    state: DynamicCache,
+    scores: readonly Float32Array[],
+  ) {
     this.#model = model as unknown as Inside;
     CohereReader.#tokenizer = tokenizer;
     this.end = model.generation_config!.eos_token_id as number;
@@ -43,6 +54,11 @@ export class CohereReader implements Reader {
     this.#prompt = written.slice(0, prompt).map(Number);
     this.#written = state;
     this.#heard = Object.fromEntries(entries(state).filter(([name]) => name.includes('.encoder.')));
+    // That ends with the token for the end, unless there was no room left for it.
+    const tokens = written.slice(prompt, -1).map(Number);
+    if (written.at(-1) !== BigInt(this.end) || scores.length !== tokens.length + 1) return;
+    const own = Object.fromEntries(entries(state).filter(([name]) => name.includes('.decoder.')));
+    this.#memories.push({ tokens, state: isOnCpu(own) ? own : undefined, opinion: opinionOf((position) => scores[position]!) });
   }
 
   /** There is only one, and the terms are the same in every sentence. */
@@ -56,8 +72,9 @@ export class CohereReader implements Reader {
     let same = 0;
     for (const memory of this.#memories) {
       let i = 0;
-      while (i < memory.tokens.length && i < tokens.length - 1 && memory.tokens[i] === tokens[i]) i++;
-      if (i > same) [known, same] = [memory, i];
+      while (i < memory.tokens.length && memory.tokens[i] === tokens[i]) i++;
+      if (i >= tokens.length) return memory.opinion;
+      if (memory.state && i > same) [known, same] = [memory, i];
     }
     const ids = [...(known ? [] : this.#prompt), ...tokens.slice(same)];
     const { logits, ...others } = await this.#model.forward({
@@ -71,16 +88,11 @@ export class CohereReader implements Reader {
     const vocabulary = logits!.dims.at(-1)!;
     const scores = logits!.data as Float32Array;
     const first = known ? same + 1 : 1 - this.#prompt.length;
-    const rows = new Map<number, Float32Array>();
-    const opinion: Opinion = (position) => {
-      if (known && position <= same) return known.opinion(position);
-      const row = rows.get(position) ?? logarithms(scores.subarray((position - first) * vocabulary, (position - first + 1) * vocabulary));
-      rows.set(position, row);
-      return row;
-    };
-    const isOnCpu = Object.values(state).every(({ location }) => location === 'cpu');
-    if (isOnCpu) this.#memories.push({ tokens: [...tokens], state, opinion });
-    for (const [name, tensor] of Object.entries(others)) if (!isOnCpu || !name.includes('.decoder.')) release(tensor);
+    const later = opinionOf((position) => scores.subarray((position - first) * vocabulary, (position - first + 1) * vocabulary));
+    const opinion: Opinion = (position) => (known && position <= same ? known.opinion : later)(position);
+    const keeps = isOnCpu(state);
+    if (keeps) this.#memories.push({ tokens: [...tokens], state, opinion });
+    for (const [name, tensor] of Object.entries(others)) if (!keeps || !name.includes('.decoder.')) release(tensor);
     return opinion;
   }
 
@@ -100,18 +112,29 @@ export class CohereReader implements Reader {
     );
   }
 
-  /** The memory of a GPU is not tidied up by itself. */
-  dispose(): void {
+  /** The memory of a GPU is not tidied up by itself. Another reader may still need the sound. */
+  dispose(isLast = true): void {
     for (const [, tensor] of entries(this.#written)) release(tensor);
-    release(this.#sound);
+    if (isLast) release(this.#sound);
     this.#memories = [];
   }
 }
 
 const entries = (cache: DynamicCache) => Object.entries(cache as unknown as Record<string, Tensor>).filter(([, value]) => value instanceof Tensor);
+const isOnCpu = (state: Record<string, Tensor>) => Object.values(state).every(({ location }) => location === 'cpu');
 const release = (tensor: Tensor) => {
   if (tensor.location === 'gpu-buffer') tensor.dispose();
 };
+
+/** Most positions are never asked about. */
+function opinionOf(scoresAt: (position: number) => Float32Array): Opinion {
+  const rows = new Map<number, Float32Array>();
+  return (position) => {
+    const row = rows.get(position) ?? logarithms(scoresAt(position));
+    rows.set(position, row);
+    return row;
+  };
+}
 
 /** Scores as log-probabilities. */
 function logarithms(scores: Float32Array): Float32Array {

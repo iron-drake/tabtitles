@@ -125,6 +125,9 @@ export const LIMITS = {
   roomPattern: /^[0-9a-f]{32}$/,
 } as const;
 
+/** What somebody is called who has not typed a name. */
+export const NOBODY = 'Guest';
+
 /** Collapses control characters and whitespace, and cuts to `max` characters without splitting one. */
 export function clean(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';

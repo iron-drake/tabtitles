@@ -85,6 +85,7 @@ async function listen() {
     pair: ['en', 'ja'],
     wish: { model: 'tiny', gpu: false },
     terms: () => '',
+    names: () => [],
     onSound: (_, audio) => sounds.push(audio.length / SAMPLE_RATE),
     onCaption({ id, text, final }) {
       assert.match(id, /^[\w-]{1,40}$/, 'the server refuses any others');

@@ -1,5 +1,6 @@
 // Watches Cohere's model write. If it names the language first, this only leaves it the two of the room. Then this notes
-// how sure it is of every word. It always writes something: given a cough or a closing door, for example "Yeah.".
+// how likely it found every token, and how sure it is. It always writes something: given a cough or a closing door, for
+// example "Yeah.".
 
 import { LogitsProcessor, type Tensor } from '@huggingface/transformers';
 import { isLooping } from './clean-text.ts';
@@ -14,6 +15,8 @@ const LIMIT = -0.4;
 export class Guard extends LogitsProcessor {
   /** By how much the first language is more likely than the second one, if it names them. */
   lead: number;
+  /** For every step after that, the scores of all tokens, as the model gave them. */
+  readonly scores: Float32Array[] = [];
   #endOfText: number;
   #languages: readonly [number, number] | undefined;
   /** Log-probability of each token it chose: 0 is certain, below -2 is a guess. */
@@ -53,6 +56,7 @@ export class Guard extends LogitsProcessor {
       scores[this.lead < 0 ? other : one] = 0;
       return candidates;
     }
+    this.scores.push(scores);
     if (isLooping(written!)) {
       this.#looping = true;
       scores.fill(-Infinity);
