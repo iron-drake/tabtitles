@@ -170,6 +170,12 @@ decoder then writes the text in many small steps, and has to wait for the GPU af
 through WebGPU, if there is one. If the decoder needs more than 50 ms per step there, the app compares it with the CPU
 once, and from then on uses the faster one. Without a GPU, everything runs on the CPU as WebAssembly.
 
+It can write down everything, or a "clean" version, which the app asks for: without "uh", "you know" and "I mean", words
+said twice and broken-off ones. "I mean, I think so. I think, uh, it would be good" becomes "I think so. I think it
+would be good". It gets as many of the other words right as before. Repetitions that are meant stay, such as "very,
+very", and so do digits that somebody reads out one by one. If nothing is left, the app asks for everything after all,
+because "I guess." can be a whole answer. TinyASR has never written "uh", and hardly any repetitions.
+
 The browser downloads [a version of this model](https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB)
 that a private person has made smaller. On 192 recordings in 14 languages, it wrote the same words as the
 [usual one](https://huggingface.co/onnx-community/cohere-transcribe-2.0-nano-ONNX) for 178 of them. It was better for 7

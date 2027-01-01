@@ -112,10 +112,10 @@ export class CohereReader implements Reader {
     );
   }
 
-  /** The memory of a GPU is not tidied up by itself. */
-  dispose(): void {
+  /** The memory of a GPU is not tidied up by itself. Another reader may still need the sound. */
+  dispose(isLast = true): void {
     for (const [, tensor] of entries(this.#written)) release(tensor);
-    release(this.#sound);
+    if (isLast) release(this.#sound);
     this.#memories = [];
   }
 }

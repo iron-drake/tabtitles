@@ -11,7 +11,7 @@ import gpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm?url';
 import type { Language, Pair } from '../../shared/languages.ts';
 import { canTellApart, languageOf } from '../languages.ts';
 import { asScript, steadyFetch } from '../steady-fetch.ts';
-import { cleanText } from './clean-text.ts';
+import { cleanText, wordCount } from './clean-text.ts';
 import { CohereReader } from './cohere-reader.ts';
 import largeDecoderGpu from './cohere/large-decoder-gpu.onnx?url';
 import largeEncoderGpu from './cohere/large-encoder-gpu.onnx?url';
@@ -150,7 +150,7 @@ const HABIT = 2;
 const CLEAR = 3;
 
 async function transcribe(audio: Float32Array, pair: Pair, { before, draft, ...expected }: Circumstances): Promise<Transcript> {
-  const { transcript: { text, heard }, reader } = await write(audio, pair, before);
+  const { transcript: { text, heard }, reader } = await write(audio, pair, { before, draft });
   try {
     const list = parseTerms(expectedIn(heard.language, expected));
     const guesses = draft ? GUESSES.draft[decoder] : GUESSES.final[decoder];
@@ -163,8 +163,39 @@ async function transcribe(audio: Float32Array, pair: Pair, { before, draft, ...e
   }
 }
 
-/** Writes down what it hears. The reader can then tell how likely the model finds other texts for the same sound. */
-async function write(audio: Float32Array, pair: Pair, before?: Language): Promise<{ transcript: Transcript; pace: number; reader: CohereReader }> {
+interface Written {
+  /** Without a text that is probably made up. */
+  transcript: Transcript;
+  /** Whether it wrote nothing at all. */
+  isEmpty: boolean;
+  pace: number;
+  /** Can tell how likely the model finds other texts for the same sound. */
+  reader: CohereReader;
+}
+interface Sound {
+  input_features: Tensor;
+  /** What the encoder makes of it. */
+  encoder_outputs: Tensor;
+  seconds: number;
+}
+
+/** Writes down what it hears. */
+async function write(audio: Float32Array, pair: Pair, { before, draft }: Pick<Circumstances, 'before' | 'draft'>): Promise<Written> {
+  const { input_features } = await recognize.processor(audio);
+  const encoder_outputs = await CohereReader.listen(recognize.model, input_features);
+  const sound = { input_features, encoder_outputs, seconds: audio.length / SAMPLE_RATE };
+  const clean = await writeAs('clean', sound, pair, before);
+  if (draft || !clean.isEmpty) return clean;
+  // It is right to leave out "Um.", but "I guess." can be a whole answer.
+  const everything = await writeAs('verbatim', sound, pair, before);
+  const { text, heard } = everything.transcript;
+  const [used, other] = wordCount(text, heard.language) > 1 ? [everything, clean] : [clean, everything];
+  other.reader.dispose(false);
+  return used;
+}
+
+/** "clean" leaves out "uh", words said twice and broken-off ones. */
+async function writeAs(mode: 'clean' | 'verbatim', { seconds, ...sound }: Sound, pair: Pair, before?: Language): Promise<Written> {
   const { model, tokenizer, processor } = recognize;
   const endOfText = model.generation_config!.eos_token_id as number;
   // The model can name the language before it writes the text. In 116 sentences in 9 languages with the same letters, it
@@ -176,32 +207,30 @@ async function write(audio: Float32Array, pair: Pair, before?: Language): Promis
   const processors = new LogitsProcessorList(); // a new one every time, because the library adds to it
   processors.push(guard);
   // Usually it ends with "some language". Without that, the language is the first thing that the model writes.
-  const prompt = (processor as CohereAsrV2Processor).get_decoder_prompt_ids().slice(0, isNamed ? -1 : undefined);
+  const prompt = (processor as CohereAsrV2Processor).get_decoder_prompt_ids(null, mode).slice(0, isNamed ? -1 : undefined);
   // Room for fast talkers, but an end to it if something goes wrong. Greek needs two to three times as many
   // tokens per second as the other languages.
   const tokensPerSecond = pair.includes('el') ? 30 : 12;
-  const { input_features } = await processor(audio);
-  const sound = await CohereReader.listen(model, input_features);
   const { sequences, past_key_values } = (await model.generate({
-    input_features,
-    encoder_outputs: sound,
+    ...sound,
     decoder_input_ids: new Tensor('int64', prompt.map(BigInt), [1, prompt.length]),
-    max_new_tokens: Math.ceil((audio.length / SAMPLE_RATE) * tokensPerSecond) + 13,
+    max_new_tokens: Math.ceil(seconds * tokensPerSecond) + 13,
     logits_processor: processors,
     return_dict_in_generate: true,
   })) as { sequences: Tensor; past_key_values: DynamicCache };
   const written = (sequences.tolist() as bigint[][])[0]!;
   const text = tokenizer.decode(written, { skip_special_tokens: true }).trim();
-  const reader = new CohereReader(recognize, sound, written, prompt.length + (isNamed ? 1 : 0), past_key_values, guard.scores);
+  const spoken = prompt.length + (isNamed ? 1 : 0);
+  const reader = new CohereReader(recognize, sound.encoder_outputs, written, spoken, past_key_values, guard.scores);
   const heard = isNamed
     ? { language: pair[guard.lead < 0 ? 1 : 0], clear: Math.abs(guard.lead) > CLEAR }
     : { language: languageOf(text, pair), clear: true };
-  return { transcript: { text: guard.invented ? '' : cleanText(text), heard }, pace: guard.pace, reader };
+  return { transcript: { text: guard.invented ? '' : cleanText(text), heard }, isEmpty: !text, pace: guard.pace, reader };
 }
 
 /** Some GPU drivers compute wrong results without reporting an error. */
 async function test(clip: Float32Array): Promise<number> {
-  const { transcript: { text }, pace, reader } = await write(clip, ['en', 'ja']);
+  const { transcript: { text }, pace, reader } = await write(clip, ['en', 'ja'], { draft: false });
   reader.dispose();
   if (!/fellow americans/i.test(text)) throw new Error(`the self-test failed: it heard "${text}".`);
   return pace;
