@@ -6,7 +6,7 @@ import type { Language, Pair } from '../../shared/languages.ts';
 import { discard, forget, loadOnce, type News } from '../steady-fetch.ts';
 import { cleanText } from './clean-text.ts';
 import type { Plan } from './plans.ts';
-import { fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
+import { expectedIn, fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
 import { fromKatakana } from './sounds.ts';
 import fastEngine from './tinyasr-relaxed.wasm?url';
 import plainEngine from './tinyasr.wasm?url';
@@ -158,12 +158,12 @@ const CLEAR = 2;
 /** The encoder's first steps need so many numbers, which is 0.16 s of sound. */
 const SHORTEST = 16 * 80;
 
-async function transcribe(audio: Float32Array, pair: Pair, { before, draft, terms }: Circumstances): Promise<Transcript> {
+async function transcribe(audio: Float32Array, pair: Pair, { before, draft, ...expected }: Circumstances): Promise<Transcript> {
   const habit = before === pair[0] ? HABIT : before === pair[1] ? -HABIT : 0;
   const lead = habit + compare(audio, pair);
   const language = pair[lead > 0 ? 0 : 1];
   const { speech, gpu, numbers } = models.get(language)!;
-  const { list, ordinary } = expect(terms);
+  const { list, ordinary } = expect(language, expectedIn(language, expected));
 
   const features = speech.features(audio);
   const states =
@@ -176,7 +176,7 @@ async function transcribe(audio: Float32Array, pair: Pair, { before, draft, term
   const invented = language === 'ja' && sureness < SURE_OF_JAPANESE;
   const heard = language === 'ja' ? fromKatakana(text, list.map(({ written }) => written)) : text;
   return {
-    text: invented ? '' : rewrite(heard, list, language, ordinary.get(language)).map(({ text }) => text).join(''),
+    text: invented ? '' : rewrite(heard, list, language, ordinary).map(({ text }) => text).join(''),
     heard: { language, clear: Math.abs(lead) > CLEAR },
   };
 }
@@ -188,17 +188,18 @@ function compare(audio: Float32Array, pair: Pair): number {
   return engine.pass([audio, letters], (sound, text) => compare(detector, sound!, audio.length, text!, letters.length));
 }
 
-/** The terms as somebody typed them, and which of them are also ordinary words in a language. */
-let known = { typed: '', list: [] as Term[], ordinary: new Map<Language, string[]>() };
+/** What is expected in each language: the terms as somebody typed them, and which of them are also ordinary words there. */
+const known = new Map<Language, { typed: string; list: Term[]; ordinary: string[] }>();
 
-function expect(typed: string): typeof known {
-  if (typed !== known.typed) {
+function expect(language: Language, typed: string) {
+  let expected = known.get(language);
+  if (expected?.typed !== typed) {
     const list = parseTerms(typed);
-    const forms = list.flatMap(formsOf);
-    const ordinary = [...models].map(([language, { speech }]) => [language, speech.expect(forms, language, usualBonus(list.length)).ordinary] as const);
-    known = { typed, list, ordinary: new Map(ordinary) };
+    const { ordinary } = models.get(language)!.speech.expect(list.flatMap(formsOf), language, usualBonus(list.length));
+    expected = { typed, list, ordinary };
+    known.set(language, expected);
   }
-  return known;
+  return expected;
 }
 
 let checked = false;
@@ -211,7 +212,7 @@ async function test(clip: Float32Array): Promise<void> {
   }
   checked = true;
   const [one, other] = models.keys();
-  await transcribe(clip, [one!, other ?? one!], { draft: false, terms: '' });
+  await transcribe(clip, [one!, other ?? one!], { draft: false, terms: '', names: [] });
 }
 
 serve({ load, transcribe, test });

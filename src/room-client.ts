@@ -6,6 +6,7 @@ import { isLanguage, isPair, type Pair } from '../shared/languages.ts';
 import {
   CLOSE,
   LIMITS,
+  NOBODY,
   PURPOSE,
   clean,
   type Caption,
@@ -359,4 +360,4 @@ const isTime = (value: unknown): value is number => typeof value === 'number' &&
 const readPeople = (people: SealedPerson[], { open }: RoomKeys): Promise<Person[]> =>
   Promise.all(people.map(async (person) => ({ ...person, name: nameOf(await open(person.name, PURPOSE.name)) })));
 
-const nameOf = (value: unknown) => clean(value, LIMITS.name) || 'Guest';
+const nameOf = (value: unknown) => clean(value, LIMITS.name) || NOBODY;

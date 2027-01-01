@@ -24,7 +24,7 @@ import { LargeFiles, type LargeFile } from './pieces.ts';
 import type { Plan } from './plans.ts';
 import { lookAgain } from './second-look.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
-import { fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
+import { expectedIn, fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
 import { fromKatakana } from './sounds.ts';
 import { formsOf, parseTerms, rewrite } from './tinyasr/terms.ts';
 
@@ -149,10 +149,10 @@ const HABIT = 2;
 /** Below this, more speech may still show that it is the other one. */
 const CLEAR = 3;
 
-async function transcribe(audio: Float32Array, pair: Pair, { before, draft, terms }: Circumstances): Promise<Transcript> {
+async function transcribe(audio: Float32Array, pair: Pair, { before, draft, ...expected }: Circumstances): Promise<Transcript> {
   const { transcript: { text, heard }, reader } = await write(audio, pair, before);
   try {
-    const list = parseTerms(terms);
+    const list = parseTerms(expectedIn(heard.language, expected));
     const guesses = draft ? GUESSES.draft[decoder] : GUESSES.final[decoder];
     const better = await lookAgain(text, list, heard.language, reader, guesses);
     const spelled = heard.language === 'ja' ? fromKatakana(better, list.map(({ written }) => written)) : better;

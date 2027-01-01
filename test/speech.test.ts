@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { cleanText, isLooping, withoutLastWord } from '../src/speech/clean-text.ts';
 import { DecodeQueue, type DecodeJob } from '../src/speech/decode-queue.ts';
 import { LANGUAGES, type Pair } from '../shared/languages.ts';
-import { canTellApart, languageOf } from '../src/languages.ts';
+import { canTellApart, isWrittenIn, languageOf } from '../src/languages.ts';
 import { planOf, plansFor, thisDevice, type Device, type Wish } from '../src/speech/plans.ts';
 import { FRAME, SAMPLE_RATE, Segmenter, duration, isLong, type SegmentEvent } from '../src/speech/segmenter.ts';
 
@@ -482,6 +482,14 @@ test('the GPU is used if the browser really offers one, and if not, the page can
   assert.match(await noGpu(async () => null), /found no GPU/);
   assert.match(await noGpu(imitation), /found no GPU/);
   assert.match(await noGpu(() => Promise.reject(new Error('driver'))), /found no GPU/);
+});
+
+test('a name can only be expected in a text with the same letters', () => {
+  for (const [language, name] of [['en', 'Bill'], ['de', 'Jürgen'], ['ja', '齋藤'], ['ja', 'アレックス'], ['ja', 'Alex 田中'], ['ru', 'Олег']] as const) {
+    assert.ok(isWrittenIn(language, name), `${language}, ${name}`);
+  }
+  assert.ok(!isWrittenIn('ja', 'Bill'), 'ビル is also a building');
+  assert.ok(!isWrittenIn('en', '齋藤') && !isWrittenIn('en', 'Олег') && !isWrittenIn('ru', 'Oleg'));
 });
 
 test('a text shows which of two languages it is in, if they are written differently', () => {

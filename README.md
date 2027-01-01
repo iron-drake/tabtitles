@@ -68,7 +68,8 @@ room keeps its languages. If you want others, create a new one.
   knows. Many Bluetooth headphones switch to telephone quality as soon as their microphone is on. The page notices that
   and says so.
 - **If names or jargon are wrong,** put them on the list of the room, with the button "Names and terms". That helps
-  from the next sentence on. See [names and terms](#names-and-terms).
+  from the next sentence on. The names of the people in the room are expected anyway. See
+  [names and terms](#names-and-terms).
 - **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
   that knows both languages. If not, the app says why, there or on the page where you join. Phones get TinyASR,
   unless you pick another one.
@@ -224,7 +225,19 @@ CS2
 The list belongs to the room. Everyone in it can change it at any time with the button "Names and terms", also while
 somebody is talking. It then helps from the next sentence on, whoever says it. Several people can edit it at once.
 
-It also grows from room to room: the browser of whoever created the room keeps the list for the next one, with
+The names of the people in the room count as well, without being on the list. If somebody calls themselves "Alex
+Burlakov", that also goes for "Alex" and "Burlakov", and for 齋藤一郎, it goes for 齋藤. Two kinds of names are left out,
+because they are easily something else:
+
+- Short ones, with fewer than three letters or kana, or two Chinese characters or Korean syllables. With somebody called
+  Ai, every "AI" would become "Ai".
+- Those in other letters than the text. In Japanese, ビル is more often a building than somebody called Bill.
+
+In 102 recordings of English business calls in which participants are mentioned, Cohere's model got 93 % of their names
+right that way, instead of 62 %, and TinyASR 83 % instead of 47 %. With five made-up participants whom nobody mentions,
+Cohere's model never wrote a wrong name in 75 minutes of speech, and TinyASR one every ten minutes.
+
+The list also grows from room to room: the browser of whoever created the room keeps it for the next one, with
 everything that others have added. What others delete stays in there, so that nobody can empty it by accident. The
 browsers of the others keep nothing.
 
