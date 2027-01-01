@@ -192,7 +192,7 @@ async function write(audio: Float32Array, pair: Pair, before?: Language): Promis
   })) as { sequences: Tensor; past_key_values: DynamicCache };
   const written = (sequences.tolist() as bigint[][])[0]!;
   const text = tokenizer.decode(written, { skip_special_tokens: true }).trim();
-  const reader = new CohereReader(recognize, sound, written, prompt.length + (isNamed ? 1 : 0), past_key_values);
+  const reader = new CohereReader(recognize, sound, written, prompt.length + (isNamed ? 1 : 0), past_key_values, guard.scores);
   const heard = isNamed
     ? { language: pair[guard.lead < 0 ? 1 : 0], clear: Math.abs(guard.lead) > CLEAR }
     : { language: languageOf(text, pair), clear: true };

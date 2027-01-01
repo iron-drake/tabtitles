@@ -252,8 +252,9 @@ Both speech models find clearly more of these terms. In recordings that were not
 TinyASR listens for the terms while it writes. Cohere's model cannot be told what to expect, so the app takes a second
 look at what it has written (`src/speech/second-look.ts`). If some words sound like a term, or if the model would almost
 have written the term by itself, it is asked how likely it finds the sentence with the term. So "Hefty Pay" becomes
-"HepsiPay", but only if that fits what was said. In Japanese, both models often write English terms in katakana. The app
-turns them back if they sound like a term: ウェブフック becomes "Webhook".
+"HepsiPay", but only if that fits what was said. If nothing is similar, this costs no time, because the app keeps how
+likely the model found everything else while it wrote. In Japanese, both models often write English terms in katakana.
+The app turns them back if they sound like a term: ウェブフック becomes "Webhook".
 
 Names that nobody says do little harm with Cohere's model: with 40 of them, a wrong one appeared once in 48 minutes of
 calls, and three times in 47 minutes of Japanese news. With TinyASR, that is about every two minutes. A long list has

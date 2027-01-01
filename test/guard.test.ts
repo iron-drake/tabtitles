@@ -48,6 +48,14 @@ test('text that the model was only guessing at is recognised as invented', () =>
   assert.equal(watch([0.6, 0.6, 0.7]).guard.invented, true, 'not quite sure, all along');
 });
 
+test('the scores of every step are kept, except those for the language', () => {
+  const guard = new Guard(END, [ENGLISH, GERMAN]);
+  name(guard, { [ENGLISH]: 9 });
+  assert.equal(guard.scores.length, 0);
+  watch([0.9, 0.8], undefined, guard);
+  assert.deepEqual(guard.scores.map((scores) => Math.exp(scores[0]!).toFixed(1)), ['0.9', '0.8']);
+});
+
 test('endless repetition is ended', () => {
   const again = () => 7n;
   const { guard, scores } = watch([0.05, ...new Array<number>(14).fill(0.99)], again);
