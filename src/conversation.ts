@@ -22,6 +22,11 @@ export class Conversation {
     return !this.#finished.length;
   }
 
+  /** The last finished ones. */
+  latest(most: number): Caption[] {
+    return this.#finished.slice(-most);
+  }
+
   /** Adds a caption, or a newer version of it. */
   add(caption: Caption): void {
     const key = `${caption.speaker}/${caption.id}`;

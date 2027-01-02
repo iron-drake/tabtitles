@@ -86,3 +86,11 @@ test('the file has a name that sorts well, and an old version of the page may no
   assert.match(file.name, /^Tabtitles 2027-01-0[123] \d\d\.\d\d\.txt$/);
   assert.match(await file.text(), /\n\nAnn\nHello\.\n\nAnn, .+\nAgain\.\n$/);
 });
+
+test('the small window begins with what was said last', () => {
+  const conversation = new Conversation();
+  for (const text of ['One.', 'Two.', 'Three.']) conversation.add(caption('Ann', text));
+  conversation.add(caption('Ann', 'And', { final: false }));
+  assert.deepEqual(conversation.latest(2).map(({ text }) => text), ['Two.', 'Three.'], 'but nothing that is unfinished');
+  assert.equal(conversation.latest(20).length, 3);
+});

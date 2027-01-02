@@ -55,8 +55,9 @@ export class Transcript {
     };
     this.#scroller.onfocus = () => this.onfocus();
     this.#list.onkeydown = (event) => this.#moveBetweenButtons(event);
-    // Turning the phone or resizing the window moves the end out of view.
-    new ResizeObserver(() => {
+    // Turning the phone or resizing the window moves the end out of view. The small window needs an observer of its own,
+    // because the page is in the background then.
+    new pane.ownerDocument.defaultView!.ResizeObserver(() => {
       if (this.#following) this.#scrollToEnd();
     }).observe(this.#scroller);
   }
