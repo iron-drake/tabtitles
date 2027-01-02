@@ -26,7 +26,8 @@ function pretend(written: number[], scores = written.map((_, i) => scoresAfter([
   };
   const all = [...PROMPT, ...written];
   const state = new DynamicCache(Object.fromEntries([memory('decoder', all.length - 1), memory('encoder', 5)]));
-  const pipeline = { model, tokenizer: {} } as unknown as AutomaticSpeechRecognitionPipeline;
+  const tokenizer = { decode: (tokens: number[]) => tokens.map((token) => (token === END ? '' : ` ${token}`)).join('') };
+  const pipeline = { model, tokenizer } as unknown as AutomaticSpeechRecognitionPipeline;
   const sound = new Tensor('float32', new Float32Array(5), [1, 5, 1]);
   return { read, reader: new CohereReader(pipeline, sound, all.map(BigInt), PROMPT.length, state, scores) };
 }
@@ -40,6 +41,10 @@ test('the model need not read again what it has just written', async () => {
   assert.equal(opinion(3).indexOf(Math.max(...opinion(3))), 8, 'also of what could have followed');
   await reader.read([4, 5]);
   assert.deepEqual(read, [], 'nor the beginning of it');
+});
+
+test('it can say what tokens stand for', () => {
+  assert.equal(pretend([4, 5, 7, END]).reader.text([4, 5, END]), '4 5');
 });
 
 test('it goes on from a text that begins in the same way', async () => {

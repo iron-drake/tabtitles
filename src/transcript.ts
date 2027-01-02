@@ -3,12 +3,23 @@
 import type { Language } from '../shared/languages.ts';
 import type { Caption } from '../shared/protocol.ts';
 import { languageName } from './languages.ts';
+import type { Span } from './speech/changes.ts';
 
 const MAX_SHOWN = 500;
 /** A translation that takes longer than this will probably not come, so show the original. */
 const PATIENCE_MS = 5000;
 /** So many captions in each language keep their sound. It takes up a lot of memory. */
-export const MAX_PLAYABLE = 50;
+export const MAX_RECORDED = 50;
+
+/** What people can do with a caption that this page has recorded. */
+export interface Recorded {
+  /** Resolves at the end. */
+  play(): Promise<void>;
+  /** Parts of the text that may be wrong. */
+  doubts: readonly Span[];
+  /** Because of one of these parts, or as a whole. */
+  correct(doubt?: Span): void;
+}
 
 export class Transcript {
   #title: HTMLElement;
@@ -77,10 +88,9 @@ export class Transcript {
 
   /**
    * Adds a caption, or updates the one with the same speaker and id. Empty text removes it.
-   * For `old` ones there is no point in waiting for a translation. `play` is for those that this page has recorded. It
-   * resolves at the end.
+   * For `old` ones there is no point in waiting for a translation.
    */
-  show(caption: Caption, isOld = false, play?: () => Promise<void>): void {
+  show(caption: Caption, isOld = false, recorded?: Recorded): void {
     const key = `${caption.speaker}/${caption.id}`;
     const old = this.#items.get(key);
     if (caption.text) {
@@ -99,24 +109,28 @@ export class Transcript {
         return; // the same text as a moment ago, which does not make it more certain
       }
     }
+    const focused = old?.querySelector('button:focus')?.className;
     this.#put(key, caption, old);
     const text = this.#items.get(key)?.querySelector('.text');
-    if (!play || !caption.final || !text || text.querySelector('button')) return;
+    if (!recorded || !caption.final || !text || text.querySelector('button')) return;
+    text.replaceChildren(...withDoubts(caption.text, recorded), playButton(recorded), correctButton(recorded));
+    if (focused) text.querySelector<HTMLElement>(`.${focused}`)?.focus(); // it was corrected
+    const all = [...this.#list.querySelectorAll('.text:has(button)')];
+    if (all.length > MAX_RECORDED) {
+      const oldest = all.shift()!;
+      oldest.replaceChildren(textOf(oldest));
+    }
     // Only the newest is reached with Tab, or dozens would be in front of the button that turns the microphone off.
-    const buttons = this.#playButtons();
-    for (const button of buttons) button.tabIndex = -1;
-    if (buttons.length >= MAX_PLAYABLE) buttons[0]!.remove();
-    text.append(playButton(play));
+    for (const each of all) for (const button of each.querySelectorAll('button')) button.tabIndex = each === all.at(-1) ? 0 : -1;
     if (this.#following) this.#scrollToEnd();
   }
 
-  #playButtons = () => [...this.#list.querySelectorAll<HTMLButtonElement>('.play')];
-
   /** With the arrow keys. */
   #moveBetweenButtons(event: KeyboardEvent): void {
-    const buttons = this.#playButtons();
+    const button = event.target as HTMLButtonElement;
+    const buttons = [...this.#list.querySelectorAll<HTMLButtonElement>(`.${button.className}`)];
     const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-    const next = step && buttons[buttons.indexOf(event.target as HTMLButtonElement) + step];
+    const next = step && buttons[buttons.indexOf(button) + step];
     if (!next) return;
     event.preventDefault(); // it would scroll as well
     next.focus();
@@ -131,7 +145,7 @@ export class Transcript {
   #put(key: string, caption: Caption, old: HTMLLIElement | undefined): void {
     // After an outage the server repeats what it knows, which can be older than what is shown.
     const finished = old && !old.classList.contains('interim');
-    if (finished && (!caption.final || old.querySelector('.text')!.firstChild!.textContent === caption.text)) return;
+    if (finished && (!caption.final || textOf(old.querySelector('.text')!) === caption.text)) return;
 
     if (!caption.text && caption.final) {
       const next = old?.nextElementSibling;
@@ -186,11 +200,44 @@ export class Transcript {
   }
 }
 
-function playButton(play: () => Promise<void>): HTMLButtonElement {
+/** Without what is on the buttons after it. */
+const textOf = (element: Element) =>
+  [...element.childNodes].map((node) => (node instanceof HTMLButtonElement ? '' : node.textContent)).join('');
+
+/** These are only for a mouse or a finger. Everybody else has the button. */
+function withDoubts(text: string, { doubts, correct }: Recorded): (string | HTMLElement)[] {
+  let end = 0;
+  const parts = doubts.flatMap((doubt) => {
+    const word = document.createElement('span');
+    word.className = 'doubt';
+    word.textContent = text.slice(doubt.from, doubt.to);
+    word.title = 'The app is not sure of this. Click to correct it.';
+    word.onclick = () => correct(doubt);
+    const before = text.slice(end, doubt.from);
+    end = doubt.to;
+    return [before, word];
+  });
+  return [...parts, text.slice(end)];
+}
+
+function smallButton(name: string, title: string): HTMLButtonElement {
   const button = document.createElement('button');
-  button.className = 'play';
+  button.className = name;
   button.lang = 'en';
-  button.title = 'Play what the app heard';
+  button.title = title;
+  return button;
+}
+
+function correctButton({ correct }: Recorded): HTMLButtonElement {
+  const button = smallButton('correct', 'Correct this caption');
+  button.ariaLabel = 'Correct';
+  button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14l1-4 8-8 3 3-8 8z" /></svg>';
+  button.onclick = () => correct();
+  return button;
+}
+
+function playButton({ play }: Recorded): HTMLButtonElement {
+  const button = smallButton('play', 'Play what the app heard');
   const show = (playing: boolean) => {
     button.textContent = playing ? '■' : '▶\uFE0E'; // or an iPhone makes a colourful picture of it
     button.ariaLabel = playing ? 'Stop' : 'Play'; // short, because screen readers read it out after every sentence

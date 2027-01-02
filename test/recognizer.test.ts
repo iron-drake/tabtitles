@@ -19,6 +19,8 @@ console.warn = () => {};
 /** What a worker does with its decoder there: its pace, or an error. */
 let answers: { gpu: number | AsrResponse; cpu: number | AsrResponse };
 let workers: PretendedWorker[] = [];
+/** What came after loading. */
+const asked: string[] = [];
 
 class PretendedWorker {
   decoder = '';
@@ -28,7 +30,18 @@ class PretendedWorker {
     workers.push(this);
   }
   postMessage(request: AsrRequest) {
-    assert.ok(request.type === 'load');
+    if (request.type !== 'load') {
+      asked.push(request.type);
+      const data: AsrResponse =
+        request.type === 'reconsider'
+          ? { type: 'options', options: [{ from: 0, to: 2, text: 'We' }] }
+          : { type: 'text', text: 'He is here.', heard: { language: 'en', clear: true } };
+      setTimeout(() => {
+        asked.push('answer');
+        this.onmessage({ data });
+      }, 1);
+      return;
+    }
     this.decoder = request.decoderOnCpu ? 'cpu' : 'gpu';
     const answer = answers[this.decoder as 'gpu' | 'cpu'];
     const data: AsrResponse = typeof answer === 'number' ? { type: 'ready', milliseconds: answer * 10, pace: answer } : answer;
@@ -80,6 +93,17 @@ test('a slow GPU is compared with the CPU once, and from then on the faster one 
   answers.gpu = broken;
   assert.deepEqual(await load(), ['gpu', 'cpu'], 'it has stopped working');
   assert.deepEqual(await load(), ['cpu']);
+});
+
+test('a question about a word waits until the model has time, and the next sentence waits for that', async () => {
+  answers = { gpu: 23, cpu: 20 };
+  const recognizer = new Recognizer(GPU, () => {});
+  await recognizer.ready;
+  const transcribe = () => recognizer.transcribe(new Float32Array(1), ['en', 'ja'], { draft: false, terms: '', names: [] });
+  const reconsider = () => recognizer.reconsider(new Float32Array(1), ['en', 'ja'], { text: 'He is here.', language: 'en', from: 0, to: 2 });
+  const [one, options, two] = await Promise.all([transcribe(), reconsider(), transcribe()]);
+  assert.deepEqual([one.text, options, two.text], ['He is here.', [{ from: 0, to: 2, text: 'We' }], 'He is here.']);
+  assert.deepEqual(asked, ['transcribe', 'answer', 'reconsider', 'answer', 'transcribe', 'answer']);
 });
 
 test('if the decoder does not work on the GPU, the CPU does it', async () => {

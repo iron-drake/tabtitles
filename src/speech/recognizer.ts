@@ -1,9 +1,10 @@
 // Page-side handle for one speech model running in its own worker.
 
 import type { Pair } from '../../shared/languages.ts';
+import type { Change } from './changes.ts';
 import type { Plan } from './plans.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
-import type { AsrRequest, AsrResponse, Circumstances, Transcript } from './serve.ts';
+import type { AsrRequest, AsrResponse, Circumstances, Doubt, Transcript } from './serve.ts';
 import { Unreachable } from '../steady-fetch.ts';
 
 /** While loading, something happens more often than this, even on a slow device. */
@@ -22,6 +23,8 @@ export class Recognizer {
   milliseconds = 0;
   #worker: Worker | undefined;
   #closed = false;
+  /** The worker can only do one thing at a time. */
+  #busy: Promise<unknown> = Promise.resolve();
   /** Ends the request that is waiting for an answer. */
   #giveUp: (reason: Error) => void = () => {};
 
@@ -66,10 +69,22 @@ export class Recognizer {
     return pace;
   }
 
-  /** One at a time. If this rejects, the recognizer is unusable and a new one must be loaded. */
+  /** If this rejects, the recognizer is unusable and a new one must be loaded. */
   async transcribe(audio: Float32Array, pair: Pair, circumstances: Circumstances): Promise<Transcript> {
-    const patience = 10_000 + this.milliseconds * (10 + audio.length / SAMPLE_RATE); // long clips can take longer
-    return this.#request({ type: 'transcribe', audio, pair, ...circumstances }, 'text', patience);
+    return this.#ask({ type: 'transcribe', audio, pair, ...circumstances }, 'text');
+  }
+
+  /** What else somebody could have said there. The same is true if this rejects. */
+  async reconsider(audio: Float32Array, pair: Pair, doubt: Doubt): Promise<Change[]> {
+    return (await this.#ask({ type: 'reconsider', audio, pair, ...doubt }, 'options')).options;
+  }
+
+  /** As soon as everything before it is answered. */
+  #ask<T extends AsrResponse['type']>(request: Exclude<AsrRequest, { type: 'load' }>, expected: T) {
+    const patience = 10_000 + this.milliseconds * (10 + request.audio.length / SAMPLE_RATE); // long clips can take longer
+    const answer = this.#busy.then(() => this.#request(request, expected, patience));
+    this.#busy = answer.catch(() => {});
+    return answer;
   }
 
   close(): void {

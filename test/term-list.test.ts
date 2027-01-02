@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LIMITS, PURPOSE } from '../shared/protocol.ts';
 import { newCode, roomKeys } from '../src/room-keys.ts';
-import { isSameList, merge, namesOf, newestTerms, termsIn, tidyTerms } from '../src/term-list.ts';
+import { isSameList, merge, namesAdded, namesOf, newestTerms, termsIn, tidyTerms } from '../src/term-list.ts';
 
 test('a list is one term per line, whatever is around them', () => {
   assert.deepEqual(termsIn(' Tabtitles\r\n\n  Machine   Learning\nTabtitles\n東京　タワー\n'), ['Tabtitles', 'Machine Learning', '東京 タワー']);
@@ -51,6 +51,38 @@ test('names that are easily something else do not count', () => {
   assert.deepEqual(namesOf(['ひろし', 'リサ子', '美咲', '민준']), ['ひろし', 'リサ子', '美咲', '민준']);
   assert.deepEqual(namesOf(['Ai Tanaka', 'J. Smith', '林 美咲']), ['Ai Tanaka', 'Tanaka', 'J. Smith', 'Smith', '林美咲', '美咲']);
   assert.deepEqual(namesOf(['yes = no', '<|en|>']), ['Yes No', 'Yes'], 'nor can anybody use them for something else');
+});
+
+test('names that somebody has put into a caption are expected from then on', () => {
+  const corrected: [before: string, after: string, names: string[]][] = [
+    ['Thanks, Kristen.', 'Thanks, Kirsten.', ['Kirsten']],
+    ['Mr. Herland Vijanarko as director.', 'Mr. Herlan Wijanarko as director.', ['Herlan Wijanarko']],
+    ['the Sonai’s cash flow', 'the SONAE’s cash flow', ['SONAE']],
+    ['hepsy pay and tell it too', 'HepsiPay and Tele2', ['HepsiPay', 'Tele2']],
+    ['we met a door Dr. bat', 'we met Ada or Dr. Batt', ['Ada', 'Batt']],
+    ['I like sea', 'I like C++ and Node.js.', ['Node.js']],
+  ];
+  for (const [before, after, names] of corrected) assert.deepEqual(namesAdded(before, after, 'en'), names, after);
+});
+
+test('ordinary words do not become names by being corrected', () => {
+  const corrected = [
+    ['I like the brand.', 'I like the blend.'],
+    ['so. there it is', 'So. There it is'],
+    ['miss Smith said he’ll come', 'Ms. Smith said I’ll come'],
+    ['ask misses Smith', 'ask Mrs. Smith'],
+    ['they said yes', 'They said: “Yes”'],
+    ['the EU', 'the 10-year EU plan'],
+  ] as const;
+  for (const [before, after] of corrected) assert.deepEqual(namesAdded(before, after, 'en'), [], after);
+  assert.deepEqual(namesAdded('das ist ein Hase', 'das ist ein Haus von SONAE', 'de'), ['SONAE'], 'nouns have capitals there');
+});
+
+test('in Japanese, names are in other letters or belong to somebody', () => {
+  const added = (before: string, after: string) => namesAdded(before, after, 'ja');
+  assert.deepEqual(added('スラックで送って', 'Slackで送って'), ['Slack']);
+  assert.deepEqual(added('斎藤さんと木戸ハブ', '齋藤さんとGitHub'), ['GitHub', '齋藤']);
+  assert.deepEqual(added('皆さん、画面を見て', '皆さん、スクリーンを見て'), []);
 });
 
 test('a tidy list stays the same, or two browsers would correct each other for ever', () => {

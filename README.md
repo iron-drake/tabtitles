@@ -67,9 +67,11 @@ room keeps its languages. If you want others, create a new one.
 - **Try another microphone.** At the bottom of the room is the one in use, in a list with all others that your browser
   knows. Many Bluetooth headphones switch to telephone quality as soon as their microphone is on. The page notices that
   and says so.
+- **If a word is wrong,** correct it: with the pencil next to one of your own captions, or by tapping a word with dots
+  under it. Everyone gets the new text and its translation. See [wrong words](#wrong-words).
 - **If names or jargon are wrong,** put them on the list of the room, with the button "Names and terms". That helps
-  from the next sentence on. The names of the people in the room are expected anyway. See
-  [names and terms](#names-and-terms).
+  from the next sentence on. Names that you correct in a caption get there by themselves, and the names of the people in
+  the room are expected anyway. See [names and terms](#names-and-terms).
 - **Look at the model:** its name is next to the microphone button. On a computer with a GPU it should be Cohere's, if
   that knows both languages. If not, the app says why, there or on the page where you join. Phones get TinyASR,
   unless you pick another one.
@@ -218,6 +220,23 @@ Phones have little memory, so there the translator is only loaded after the spee
 closed by the phone without a word, and then opened again. It remembers that, and uses TinyASR from then on in
 that tab.
 
+### Wrong words
+
+Cohere's model knows which words it was not sure of. In your own captions, these have dots under them. If you tap one,
+the model hears the sentence again, and you can choose from what else it has considered (`src/speech/doubts.ts`). Or you
+type the right word. TinyASR does not tell how sure it is, so with that one, there is only the pencil.
+
+In 155 recordings of English business calls, about every 20th word is marked, and in 52 from Japanese television, there
+is one mark for every 25 characters. More than 60 % of these words are really wrong, and a third of all wrong ones are
+among them. In 106 recordings of meetings, where only 5 % of all words are wrong, it is 30 %. For half of the wrong ones,
+one of the offers makes the text right, or at least better. Names are harder, because the model can only offer what it has
+thought of.
+
+A name that somebody puts into a caption goes on the list of names and terms, so nobody has to correct it twice. The app
+recognises names by their letters: by a capital in the middle of a sentence, more than one of them, or a digit. In
+Japanese, it is other letters, or a さん after it. In German, where every noun has a capital, that does not work for
+ordinary names.
+
 ### Names and terms
 
 Whoever creates a room can list names, products and jargon that people will probably use, one per line:
@@ -318,12 +337,14 @@ has the current state.
 |---|---|
 | `src/main.ts`, `src/transcript.ts`, `src/playback.ts` | The page |
 | `src/conversation.ts` | The text that people can save |
+| `src/correction.ts` | The dialog for correcting a caption |
 | `src/room-client.ts`, `shared/protocol.ts` | The connection to the server, and its messages |
 | `src/room-keys.ts` | Room codes, and the encryption |
 | `src/term-list.ts` | Puts the changes of several people to the list of terms together |
 | `src/speech/captioner.ts` | Microphone in, captions out |
 | `src/speech/plans.ts`, `src/speech/crashes.ts` | Which model runs on which device |
 | `src/speech/second-look.ts`, `src/speech/sounds.ts` | Finds the terms that a model has misheard |
+| `src/speech/doubts.ts` | Finds the words that a model was not sure of, and what else they could be |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
 | `src/translate/` | The translators: the browser's own, and Firefox's |

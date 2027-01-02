@@ -4,11 +4,13 @@ import './style.css';
 import { LANGUAGES, isPair, type Language, type Pair } from '../shared/languages.ts';
 import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
 import { Conversation } from './conversation.ts';
-import { languageName, preferredLanguage } from './languages.ts';
-import { Player, asFile } from './playback.ts';
+import { Correction } from './correction.ts';
+import { isWrittenIn, languageName, preferredLanguage } from './languages.ts';
+import { Player, asFile, samplesOf } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
 import { problemWith, roomKeys, tidyCode } from './room-keys.ts';
 import { Captioner, type Status } from './speech/captioner.ts';
+import { unchanged, type Span } from './speech/changes.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
 import {
   MODELS,
@@ -24,8 +26,8 @@ import {
   type Plan,
   type Wish,
 } from './speech/plans.ts';
-import { merge, namesOf, termsIn } from './term-list.ts';
-import { MAX_PLAYABLE, Transcript, speakerColor } from './transcript.ts';
+import { merge, namesAdded, namesOf, termsIn } from './term-list.ts';
+import { MAX_RECORDED, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
 import { openTranslator } from './translate/translator.ts';
 
@@ -64,8 +66,8 @@ const captioner = new Captioner({
   status: showStatus,
   level: (level) => micButton.style.setProperty('--level', level.toFixed(2)),
 });
-/** What the speech model was given for the last captions of this person. It never leaves this page. */
-const sounds = new Map<string, Blob>();
+/** What the speech model was given for the last captions of this person, and what it was not sure of. Nobody else gets that. */
+const recordings = new Map<string, { sound: Blob; doubts: readonly Span[] }>();
 const player = new Player((playing) => (captioner.paused = playing)); // or this would be captioned as well
 
 /** What someone chose, for this tab and as a suggestion for the next one. Two windows can be two people. */
@@ -220,10 +222,10 @@ invite.addEventListener('beforetoggle', (event) => {
 });
 
 /** What has just happened, for a moment, on the button that did it. */
-function say(button: HTMLButtonElement, text: string): void {
+function say(button: HTMLElement, text: string, milliseconds = 2000): void {
   button.dataset.usual ??= button.textContent!;
   button.textContent = text;
-  setTimeout(() => (button.textContent = button.dataset.usual!), 2000);
+  setTimeout(() => (button.textContent = button.dataset.usual!), milliseconds);
 }
 
 /** People who know that there is a better model should not have to wonder why they do not get it. */
@@ -420,12 +422,35 @@ function openPanes(): void {
 
 function show(caption: Caption, isOld?: boolean): void {
   // Next to the original, which is what the app thinks it heard.
-  const sound = caption.speaker === me?.id ? sounds.get(caption.id) : undefined;
-  const play = sound && (() => player.play(sound));
-  panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? play : undefined));
+  const recording = caption.speaker === me?.id ? recordings.get(caption.id) : undefined;
+  const recorded = recording && {
+    play: () => player.play(recording.sound),
+    doubts: recording.doubts,
+    correct: (doubt?: Span) => correction.open(caption, doubt),
+  };
+  panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? recorded : undefined));
   conversation.said.add(caption);
   offerText();
 }
+
+const correction = new Correction($('correction'), {
+  async others({ id, text, lang }, doubt) {
+    const recording = recordings.get(id);
+    if (!recording) return [];
+    return captioner.reconsider(await samplesOf(recording.sound), pair, { ...doubt, text, language: lang as Language });
+  },
+  correct({ id, text: before, lang, at }, text) {
+    const other = pair.find((language) => language !== lang)!;
+    // The app can have taken it for the wrong language.
+    const language = isWrittenIn(other, text) && !isWrittenIn(lang as Language, text) ? other : (lang as Language);
+    const recording = recordings.get(id);
+    if (recording) recording.doubts = unchanged(recording.doubts, before, text, language);
+    const caption = { id, text, final: true, lang: language, at };
+    publish(caption);
+    translator.add(caption, pair);
+    expectFromNowOn(namesAdded(before, text, language));
+  },
+});
 
 // ---- The text of the conversation ----
 
@@ -464,10 +489,21 @@ const met = new Set<string>();
 
 function editTerms(event: Event): void {
   if (event instanceof InputEvent && event.isComposing) return; // Japanese that is not in its final characters yet
+  changeTerms(withChanges(termsInput, terms), true);
+}
+function changeTerms(list: string[], isTyping: boolean): void {
   const before = terms;
-  terms = withChanges(termsInput, terms);
-  client?.terms(terms, true);
+  terms = list;
+  client?.terms(terms, isTyping);
   void ifOwnRoom(() => ownTerms.set(merge(before, terms, ownTerms.get())));
+}
+/** What somebody has had to correct. Nobody wants to do that twice. */
+function expectFromNowOn(names: string[]): void {
+  const added = names.filter((name) => !terms.includes(name));
+  if (!added.length) return;
+  changeTerms([...terms, ...added], false);
+  fill(termsInput, terms);
+  say($('expect-label'), `Added “${added.join('”, “')}”`, 4000);
 }
 termsInput.addEventListener('input', editTerms);
 termsInput.addEventListener('compositionend', editTerms);
@@ -515,7 +551,8 @@ function leave(notice: string): void {
 function closeRoom(): void {
   captioner.stop();
   player.stop();
-  sounds.clear();
+  recordings.clear();
+  correction.close();
   translator.forget();
   client?.leave();
   client = null;
@@ -555,11 +592,11 @@ function startCaptions(): void {
     microphone: recall('microphone') ?? undefined,
     terms: () => terms.join('\n'),
     names: () => namesOf([...met]),
-    onSound(id, samples) {
+    onSound(id, samples, doubts) {
       if (here !== client) return;
-      sounds.set(id, asFile(samples));
-      const [oldest] = sounds.keys();
-      if (sounds.size > MAX_PLAYABLE) sounds.delete(oldest!);
+      recordings.set(id, { sound: asFile(samples), doubts });
+      const [oldest] = recordings.keys();
+      if (recordings.size > MAX_RECORDED) recordings.delete(oldest!);
     },
     // The last words may only be ready after leaving. They must not turn up in the next room.
     onCaption(caption) {

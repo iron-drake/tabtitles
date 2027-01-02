@@ -55,7 +55,10 @@ export class Sentences {
     const last = pauses.findLast(({ samples }) => this.#texts.has(samples));
     if (hurry && last && audio.length > HURRY_SAMPLES) return { ...this.#texts.get(last.samples)!, until: last };
     // Mid-speech, the audio stops halfway through the last word and the model guesses the rest of it.
-    const sure = ({ text, heard }: Transcript) => ({ heard, text: draft ? withoutLastWord(text, heard.language) : text });
+    const sure = (transcript: Transcript) => {
+      const { text, heard } = transcript;
+      return draft ? { text: withoutLastWord(text, heard.language), heard } : transcript;
+    };
     const upTo = async ({ samples }: Pause) => {
       const text = this.#texts.get(samples) ?? (await hear(audio.subarray(0, samples), false));
       this.#texts.set(samples, text);
@@ -91,7 +94,7 @@ export class Sentences {
       if (!mayEndWith(before.text, whole.text, language)) return undefined;
       after ??= await hear(audio.subarray(pause.samples), draft, language);
       const seam = findSeam(whole.text, before.text, after.text, language);
-      return seam?.isEnd ? { ...before, until: pause, rest: sure({ ...whole, text: whole.text.slice(seam.at).trim() }) } : undefined;
+      return seam?.isEnd ? { ...before, until: pause, rest: sure(restOf(whole, seam.at)) } : undefined;
     };
     let cut: Reading | undefined;
     if (pause) {
@@ -118,6 +121,14 @@ export class Sentences {
     if (!draft) this.#texts.set(audio.length, whole);
     return sure(whole);
   }
+}
+
+/** Everything from a position on. */
+function restOf({ text, heard, doubts }: Transcript, at: number): Transcript {
+  const rest = text.slice(at).trim();
+  const from = text.length - text.slice(at).trimStart().length;
+  const moved = doubts?.filter((doubt) => doubt.from >= from).map((doubt) => ({ from: doubt.from - from, to: doubt.to - from }));
+  return { text: rest, heard, doubts: moved };
 }
 
 const UNSPACED: readonly Language[] = ['ja', 'zh', 'th'];

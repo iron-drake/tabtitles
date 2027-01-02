@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Player, asFile } from '../src/playback.ts';
+import { Player, asFile, samplesOf } from '../src/playback.ts';
 
 test('a recording becomes a sound file that any browser can play', async () => {
   const bytes = Buffer.from(await asFile(Float32Array.of(0, 0.5, -1, 1.5)).arrayBuffer());
@@ -19,6 +19,13 @@ test('a recording becomes a sound file that any browser can play', async () => {
   assert.deepEqual([size, kind, channels, rate, perSecond, perSample, bits], [16, 1, 1, 16_000, 32_000, 2, 16]);
   assert.deepEqual([bytes.toString('latin1', 36, 40), bytes.readUInt32LE(40)], ['data', 8]);
   assert.deepEqual([44, 46, 48, 50].map((at) => bytes.readInt16LE(at)), [0, 16383, -32767, 32767]);
+});
+
+test('and a speech model can hear it again', async () => {
+  const sound = Float32Array.from({ length: 1000 }, (_, i) => Math.sin(i / 7) * 0.8);
+  const again = await samplesOf(asFile(sound));
+  assert.equal(again.length, sound.length);
+  assert.ok(again.every((sample, i) => Math.abs(sample - sound[i]!) < 1e-4));
 });
 
 test('the page listens again after every sound, however it ends', async (t) => {

@@ -4,6 +4,7 @@
 import type { Language, Pair } from '../../shared/languages.ts';
 import { Unreachable, loadFile } from '../steady-fetch.ts';
 import captureWorklet from './capture.worklet.ts?worker&url';
+import type { Change, Span } from './changes.ts';
 import { DecodeQueue, type DecodeJob } from './decode-queue.ts';
 import {
   describeSlowness,
@@ -17,7 +18,7 @@ import {
 import { Recognizer, type LoadingNews } from './recognizer.ts';
 import { SAMPLE_RATE, duration, type Cut, type Pause, type SegmentEvent } from './segmenter.ts';
 import { Sentences, type Hear, type Reading } from './sentences.ts';
-import type { Transcript } from './serve.ts';
+import type { Doubt, Transcript } from './serve.ts';
 import { isTelephone } from './telephone.ts';
 import type { DetectorNews } from './vad.worker.ts';
 
@@ -61,8 +62,11 @@ export interface StartOptions {
   terms(): string;
   /** What the people who are there may be called. They can change, too. */
   names(): string[];
-  /** Exactly what the speech model was given for a finished caption, just before `onCaption`. */
-  onSound(id: string, samples: Float32Array): void;
+  /**
+   * Exactly what the speech model was given for a finished caption, just before `onCaption`, and the parts of its text that
+   * it was not sure of.
+   */
+  onSound(id: string, samples: Float32Array, doubts: readonly Span[]): void;
   /** The `deviceId` of the one to use, if it is there. */
   microphone?: string;
 }
@@ -210,6 +214,18 @@ export class Captioner {
     this.#reportOn();
   }
 
+  /** What else somebody could have said in a part of a caption. Nothing if there is no model at the moment that can tell. */
+  async reconsider(samples: Float32Array, pair: Pair, doubt: Doubt): Promise<Change[]> {
+    const recognizer = this.#loaded;
+    try {
+      return (await recognizer?.reconsider(samples, pair, doubt)) ?? [];
+    } catch (error) {
+      console.warn(`${recognizer!.plan.name} stopped working.`, error);
+      this.#discard(recognizer!);
+      return [];
+    }
+  }
+
   /** Words already spoken are still transcribed. */
   stop(): void {
     this.#loading?.close();
@@ -355,7 +371,7 @@ export class Captioner {
     this.#reportOn();
   }
 
-  #show({ session, utterance, audio, final, at }: Job, { text = '', heard }: Partial<Transcript> = {}): void {
+  #show({ session, utterance, audio, final, at }: Job, { text = '', heard, doubts = [] }: Partial<Transcript> = {}): void {
     if (!session.open.has(utterance)) return; // this version took longer than the last one
     const lang = heard?.language ?? session.pair[0]; // which does not matter without a text
     // The first words come a little later rather than in the wrong language.
@@ -363,7 +379,7 @@ export class Captioner {
     if (final) session.open.delete(utterance);
     if (final && text) {
       session.before = lang;
-      session.onSound(utterance, audio);
+      session.onSound(utterance, audio, doubts);
       if (session === this.#session && audio.length > TELEPHONE_SAMPLES) {
         this.#telephone = isTelephone(audio) ? this.#telephone + 1 : 0;
       }

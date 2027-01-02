@@ -144,6 +144,30 @@ test('while it is not clear which language it is, nothing new is shown', async (
   assert.deepEqual([text, shown, until], ['Thank you very much.', [], undefined]);
 });
 
+test('doubts about words stay with them when a sentence is cut off before', async () => {
+  const said = speech('I am here.', 0.4, 'We talked about the whether and then went home.');
+  /** It is never sure of "whether". */
+  const hear: Hear = async (...asked) => {
+    const transcript = await said.hear(...asked);
+    const from = transcript.text.indexOf('whether');
+    return { ...transcript, doubts: asked[1] ? undefined : from < 0 ? [] : [{ from, to: from + 'whether'.length }] };
+  };
+  const all = said.audio.length;
+  const long = Object.assign(new Float32Array(all * 4), { said });
+  for (let i = 0; i < long.length; i++) long[i] = said.audio[Math.floor(i / 4)]!; // longer than 8 s
+  const pauses = said.pauses.map(({ samples, quiet }) => ({ samples: samples * 4, quiet }));
+  const sentences = new Sentences();
+  const { until, rest } = await sentences.read({ audio: long, pauses, draft: false, hurry: false }, hear, () => {});
+  assert.equal(until?.samples, pauses[0]!.samples);
+  assert.equal(rest?.text, 'We talked about the whether and then went home.');
+  assert.deepEqual(rest?.doubts?.map(({ from, to }) => rest.text.slice(from, to)), ['whether']);
+
+  const whole = await new Sentences().read({ audio: said.audio, pauses: [], draft: false, hurry: false }, hear, () => {});
+  assert.deepEqual(whole.doubts?.map(({ from, to }) => whole.text.slice(from, to)), ['whether']);
+  const draft = await new Sentences().read({ audio: said.audio, pauses: [], draft: true, hurry: false }, hear, () => {});
+  assert.equal(draft.doubts, undefined, 'the text will change soon');
+});
+
 test('a cough does not end a sentence', async () => {
   const said = speech('I went to the', 1, '(cough)', 1, 'station.');
   const sentences = new Sentences();

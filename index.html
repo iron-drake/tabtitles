@@ -185,7 +185,7 @@
             <select id="microphone"></select>
           </div>
           <details id="expect">
-            <summary>Names and terms<span class="count"></span></summary>
+            <summary><span id="expect-label">Names and terms</span><span class="count"></span></summary>
             <div class="panel">
               <label for="terms">Names and terms to expect</label>
               <button id="terms-done">Done</button>
@@ -214,6 +214,19 @@
       <div id="qr" role="img" aria-label="QR code with the invite link"></div>
       <p>Scan it with the camera of a phone, or send the link.</p>
       <button class="copy-link">Copy invite link</button>
+    </div>
+
+    <div id="correction" popover role="dialog" tabindex="-1" aria-labelledby="correction-title">
+      <h2 id="correction-title">What did you say?</h2>
+      <p class="about" role="status"></p>
+      <div class="others"></div>
+      <form>
+        <textarea rows="3" aria-labelledby="correction-title" enterkeyhint="done"></textarea>
+        <div class="actions">
+          <button class="primary">Save</button>
+          <button type="button" class="delete">Delete</button>
+        </div>
+      </form>
     </div>
   </body>
 </html>
