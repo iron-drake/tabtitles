@@ -9,6 +9,7 @@ import { isWrittenIn, languageName, preferredLanguage } from './languages.ts';
 import { Player, asFile, samplesOf } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
 import { problemWith, roomKeys, tidyCode } from './room-keys.ts';
+import { SmallWindow } from './small-window.ts';
 import { Captioner, type Status } from './speech/captioner.ts';
 import { unchanged, type Span } from './speech/changes.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
@@ -384,7 +385,7 @@ function enterRoom(): void {
       $('connection').hidden = true;
       showPeople(people, you);
       followRoom(languages);
-      for (const pane of panes) pane.dropUnfinished(); // sentences cut off by an outage
+      for (const pane of [...panes, small]) pane.dropUnfinished(); // sentences cut off by an outage
       for (const caption of captions) show(caption, true);
     },
     people: (people) => showPeople(people, me?.id),
@@ -414,6 +415,7 @@ function followRoom(languages: Pair): void {
 
 function openPanes(): void {
   panes.forEach((pane, i) => pane.open(pair[i]!));
+  small.refresh();
   announcing = false;
   const mine = panes[pair.indexOf(preferredLanguage(pair))]!;
   read(mine);
@@ -429,9 +431,20 @@ function show(caption: Caption, isOld?: boolean): void {
     correct: (doubt?: Span) => correction.open(caption, doubt),
   };
   panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? recorded : undefined));
+  small.show(caption, isOld);
   conversation.said.add(caption);
   offerText();
 }
+
+const small = new SmallWindow($<HTMLButtonElement>('on-top'), {
+  captions: () => conversation.said.latest(20),
+  languages() {
+    const [one, other] = pair;
+    const last = pair.find((language) => language === recall('small-window'));
+    return (last ?? preferredLanguage(pair)) === one ? pair : [other, one];
+  },
+  switched: (language) => remember('small-window', language),
+});
 
 const correction = new Correction($('correction'), {
   async others({ id, text, lang }, doubt) {
@@ -553,6 +566,7 @@ function closeRoom(): void {
   player.stop();
   recordings.clear();
   correction.close();
+  small.close();
   translator.forget();
   client?.leave();
   client = null;

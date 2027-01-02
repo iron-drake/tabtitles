@@ -60,6 +60,19 @@ room keeps its languages. If you want others, create a new one.
   speaker had used the same language before, and for 7 % of them right after a change. If the language is not clear yet,
   the first words appear a little later, after three seconds at the latest.
 
+## During a video call
+
+Open a room next to the call, and send the others the invite link. "Small window" puts the captions into a window of
+their own that stays on top of the call. It shows one language, with a button for the other one, and the button for the
+microphone. The larger you make it, the larger are the letters. Chrome and Edge can do that on computers, and Firefox
+since version 151. Safari cannot.
+
+- **Muting yourself in the call does not mute Tabtitles.** It listens on its own, and the others can still read what you
+  say. So turn off the microphone here as well.
+- **Wear headphones** if you can. Without them, your microphone hears the others, too, and may caption them a second time
+  under your name. Browsers remove some of that, but at least Chrome only what its own tabs play, and not a call in
+  another app.
+
 ## If the captions are bad
 
 - **Listen to what the model heard:** press ▶ next to one of your own captions. It plays exactly the sound that the
@@ -324,8 +337,8 @@ has the current state.
   most of the words are wrong.
 - The code of a room is the only protection. Anyone who has it can join and read the recent captions. There are about
   10^17 of them, so nobody finds a room by guessing. If everyone loses it, nobody can open the room again.
-- This makes captions, not calls: people do not hear each other through it. If you use it next to a video call, wear
-  headphones, or your microphone will caption the others as well. The same goes for several microphones in one room.
+- This makes captions, not calls: people do not hear each other through it. If there are several microphones in one room,
+  each of them captions everyone that it hears.
 - The time next to a name is when they began to say it, by the clock of their device. If somebody goes on talking, it
   appears again every minute.
 - Captions contain mistakes, and translations add their own. Do not rely on them where a wrong word does harm. A cough
@@ -338,6 +351,7 @@ has the current state.
 | `src/main.ts`, `src/transcript.ts`, `src/playback.ts` | The page |
 | `src/conversation.ts` | The text that people can save |
 | `src/correction.ts` | The dialog for correcting a caption |
+| `src/small-window.ts` | The window that stays on top of a video call |
 | `src/room-client.ts`, `shared/protocol.ts` | The connection to the server, and its messages |
 | `src/room-keys.ts` | Room codes, and the encryption |
 | `src/term-list.ts` | Puts the changes of several people to the list of terms together |
