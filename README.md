@@ -296,6 +296,10 @@ has the current state.
 
 ## Good to know
 
+- "Save text" puts everything that was said while you were in the room into a text file on your device, with names, times
+  and translations. The browser makes it, so the server does not see it. After leaving, the button is still there until
+  you go to another room or close the tab. Everyone in the room can do this.
+- "Invite" shows the invite link as a QR code, for people who sit next to you.
 - People can talk at the same time, as long as each has their own microphone. Every device captions only its own, and
   the captions grow independently, one below the other. If two people share a microphone and talk over each other,
   most of the words are wrong.
@@ -313,6 +317,7 @@ has the current state.
 | | |
 |---|---|
 | `src/main.ts`, `src/transcript.ts`, `src/playback.ts` | The page |
+| `src/conversation.ts` | The text that people can save |
 | `src/room-client.ts`, `shared/protocol.ts` | The connection to the server, and its messages |
 | `src/room-keys.ts` | Room codes, and the encryption |
 | `src/term-list.ts` | Puts the changes of several people to the list of terms together |
@@ -349,7 +354,7 @@ Speech models: [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohe
 XiaoYunKSJ, run by a pre-release of [Transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) and
 ONNX Runtime Web (MIT), and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) by Telegram (GPL 3.0 or later).
 Translation: the engine and models of [Firefox Translations](https://github.com/mozilla/translations) by Mozilla
-(MPL 2.0).
+(MPL 2.0). QR codes: [uqr](https://github.com/unjs/uqr) by Anthony Fu and Project Nayuki (MIT).
 
 Included in this repository: the engines of TinyASR and Firefox Translations, changed versions of the files that say how
 Cohere's model computes (Apache 2.0), the [Silero](https://github.com/snakers4/silero-vad) voice detector (MIT), and a

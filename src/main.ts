@@ -1,7 +1,9 @@
 import '@fontsource-variable/atkinson-hyperlegible-next';
+import { renderSVG } from 'uqr';
 import './style.css';
 import { LANGUAGES, isPair, type Language, type Pair } from '../shared/languages.ts';
 import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
+import { Conversation } from './conversation.ts';
 import { languageName, preferredLanguage } from './languages.ts';
 import { Player, asFile } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
@@ -44,6 +46,8 @@ const micButton = $<HTMLButtonElement>('mic');
 const termsPanel = $<HTMLDetailsElement>('expect');
 const termsInput = $<HTMLTextAreaElement>('terms');
 const download = $<HTMLProgressElement>('download');
+const invite = $('invite');
+const saveButtons = document.querySelectorAll<HTMLButtonElement>('.save-text');
 
 const START_TITLE = document.title;
 /** The room in the address, or nothing on the start page. */
@@ -204,12 +208,22 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.copy-link'))
   button.onclick = async () => {
     try {
       await navigator.clipboard.writeText(location.href);
-      button.textContent = 'Copied';
-      setTimeout(() => (button.textContent = 'Copy invite link'), 2000);
+      say(button, 'Copied');
     } catch {
       prompt('Copy this link:', location.href);
     }
   };
+}
+invite.addEventListener('beforetoggle', (event) => {
+  // Readers need a white edge as wide as four of its squares.
+  if (event.newState === 'open') $('qr').innerHTML = renderSVG(location.href, { ecc: 'M', border: 4 });
+});
+
+/** What has just happened, for a moment, on the button that did it. */
+function say(button: HTMLButtonElement, text: string): void {
+  button.dataset.usual ??= button.textContent!;
+  button.textContent = text;
+  setTimeout(() => (button.textContent = button.dataset.usual!), 2000);
 }
 
 /** People who know that there is a better model should not have to wonder why they do not get it. */
@@ -294,11 +308,13 @@ function route(notice = ''): void {
   if (client && inside && code === room) return;
   const left = client && room;
   if (client) closeRoom();
+  invite.hidePopover();
   if (isWrong) history.replaceState(null, '', location.pathname);
   room = languages ? code : '';
   if (languages) pair = languages;
   if (room) history.replaceState(history.state, '', `#${room}`); // tidy, so that copying it is an invitation
   describeModel();
+  offerText();
   if (room && inside) return enterRoom();
 
   roomView.hidden = true;
@@ -352,6 +368,7 @@ function enterRoom(): void {
   roomView.hidden = false;
   $('room-name').textContent = room;
   openPanes();
+  if (conversation.room !== room) conversation = { room, said: new Conversation() };
   showStatus({ state: 'off' });
   terms = [];
   addedByOthers.clear();
@@ -406,6 +423,34 @@ function show(caption: Caption, isOld?: boolean): void {
   const sound = caption.speaker === me?.id ? sounds.get(caption.id) : undefined;
   const play = sound && (() => player.play(sound));
   panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? play : undefined));
+  conversation.said.add(caption);
+  offerText();
+}
+
+// ---- The text of the conversation ----
+
+/** It stays after leaving, because that is when people remember that they wanted to keep it. */
+let conversation = { room: '', said: new Conversation() };
+
+function offerText(): void {
+  for (const button of saveButtons) button.hidden = conversation.room !== room || conversation.said.isEmpty;
+}
+
+for (const button of saveButtons) {
+  button.onclick = async () => {
+    const file = conversation.said.asFile(pair);
+    // A phone asks where it should go. Computers have a folder for that.
+    if (device.phone && navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file] }).catch(() => {}); // they have changed their mind
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    say(button, 'Saved');
+  };
 }
 
 // ---- Names and terms ----
