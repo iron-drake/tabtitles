@@ -310,6 +310,35 @@ summary {
   border-style: dotted;
 }
 
+#invite {
+  margin: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 0.5rem;
+  background: var(--panel);
+  color: inherit;
+  text-align: center;
+}
+#invite::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+#invite :is(h2, p) {
+  max-width: 20rem;
+  margin: 0 auto 1rem;
+  font-size: 1.125rem;
+}
+#invite p {
+  color: var(--muted);
+  font-size: 1rem;
+}
+#qr svg {
+  display: block;
+  width: min(18rem, 70vw, 50dvh);
+  margin: 0 auto 1rem;
+  border-radius: 0.25rem;
+  shape-rendering: crispEdges;
+}
+
 /* Two languages are side by side, or one above the other where the window is taller than wide. */
 #panes {
   display: grid;

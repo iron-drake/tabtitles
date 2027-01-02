@@ -95,10 +95,14 @@
         <form id="join" hidden>
           <h2 id="join-title" tabindex="-1"></h2>
           <p id="join-languages"></p>
-          <div class="actions"><button type="button" class="copy-link">Copy invite link</button></div>
+          <div class="actions">
+            <button type="button" class="copy-link">Copy invite link</button>
+            <button type="button" popovertarget="invite">QR code</button>
+            <button type="button" class="save-text" hidden>Save text</button>
+          </div>
           <p class="hint">
-            Anyone with the link or the code can join and read what was said, but the server cannot. The captions are deleted
-            10 minutes after the last person has left.
+            Anyone with the link or the code can join, read what was said, and save it. The server cannot read it, and deletes
+            it 10 minutes after the last person has left.
           </p>
 
           <label for="name">Your name</label>
@@ -142,7 +146,8 @@
     <div id="room" hidden>
       <header>
         <h1 id="room-name"></h1>
-        <button class="copy-link">Copy invite link</button>
+        <button popovertarget="invite">Invite</button>
+        <button class="save-text" hidden>Save text</button>
         <ul id="people" aria-label="People in this room"></ul>
       </header>
 
@@ -202,6 +207,13 @@
           <button id="leave">Leave</button>
         </div>
       </footer>
+    </div>
+
+    <div id="invite" popover role="dialog" aria-labelledby="invite-title">
+      <h2 id="invite-title">Invite people</h2>
+      <div id="qr" role="img" aria-label="QR code with the invite link"></div>
+      <p>Scan it with the camera of a phone, or send the link.</p>
+      <button class="copy-link">Copy invite link</button>
     </div>
   </body>
 </html>
