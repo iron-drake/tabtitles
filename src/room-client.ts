@@ -9,6 +9,7 @@ import {
   NOBODY,
   PURPOSE,
   clean,
+  nameOfVoice,
   type Caption,
   type ClientMessage,
   type MicState,
@@ -140,7 +141,12 @@ export class RoomClient {
 
   caption({ text, translation, ...others }: OwnCaption): void {
     // The same clean-up as on arrival, so that we recognise our caption when it comes back.
-    const caption = { ...others, text: clean(text, LIMITS.text), translation: clean(translation, LIMITS.text) || undefined };
+    const caption = {
+      ...others,
+      text: clean(text, LIMITS.text),
+      translation: clean(translation, LIMITS.text) || undefined,
+      voice: others.voice || undefined, // as it comes back
+    };
     const { id, final } = caption;
     if (final) this.#unconfirmed.set(id, caption);
     // Before the welcome, sentences from an outage are still waiting here, and they have to go first.
@@ -288,13 +294,14 @@ export class RoomClient {
     this.#send(async ({ seal }) => ({ type: 'terms', terms: await seal(terms, PURPOSE.terms), edits }));
   };
 
-  #confirm({ id, speaker, text, final, translation }: Caption): void {
+  #confirm({ id, speaker, text, final, translation, voice }: Caption): void {
     const ours = this.#unconfirmed.get(id);
-    if (final && speaker === this.#you && text === ours?.text && translation === ours.translation) this.#unconfirmed.delete(id);
+    const isSame = text === ours?.text && translation === ours.translation && voice === ours.voice;
+    if (final && speaker === this.#you && isSame) this.#unconfirmed.delete(id);
   }
 
-  #sendCaption({ id, text, final, lang, translation, at }: OwnCaption): void {
-    const content: CaptionContent = { name: this.#name, text, lang, translation, at };
+  #sendCaption({ id, text, final, lang, translation, at, voice }: OwnCaption): void {
+    const content: CaptionContent = { name: nameOfVoice(this.#name, voice), text, lang, translation, at, voice };
     const purpose = PURPOSE.caption(this.#you, id);
     this.#send(async ({ seal }) => ({ type: 'caption', id, final, content: text ? await seal(content, purpose) : undefined }));
   }
@@ -347,6 +354,7 @@ async function readCaption({ content, ...caption }: SealedCaption, { open }: Roo
     lang: isLanguage(said.lang) ? said.lang : '',
     translation: clean(said.translation, LIMITS.text) || undefined,
     at: isTime(said.at) ? said.at : undefined,
+    voice: isVoice(said.voice) ? said.voice : undefined,
   };
 }
 
@@ -358,6 +366,8 @@ async function readTerms(terms: string | undefined, { open }: RoomKeys): Promise
 
 /** Or `Date` throws. */
 const isTime = (value: unknown): value is number => typeof value === 'number' && Math.abs(value) <= 8.64e15;
+
+const isVoice = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0 && Number(value) < 100;
 
 const readPeople = (people: SealedPerson[], { open }: RoomKeys): Promise<Person[]> =>
   Promise.all(people.map(async (person) => ({ ...person, name: nameOf(await open(person.name, PURPOSE.name)) })));

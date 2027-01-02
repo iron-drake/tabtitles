@@ -20,8 +20,9 @@ npm run dev
 ```
 
 Open <http://localhost:5173>, create a room, join it and allow the microphone. The first time, the browser downloads a
-speech model (36 to 264 MB) from Hugging Face; after that it is cached. Open the invite link in a second window to see
-what others see. (Without `--ignore-scripts`, older versions of npm load large files that Tabtitles does not need.)
+speech model (36 to 264 MB) from Hugging Face, and on computers one for voices (19 MB). After that, they are cached. Open
+the invite link in a second window to see what others see. (Without `--ignore-scripts`, older versions of npm load large
+files that Tabtitles does not need.)
 
 ### With Docker, and without Node
 
@@ -69,6 +70,8 @@ since version 151. Safari cannot.
 
 - **Muting yourself in the call does not mute Tabtitles.** It listens on its own, and the others can still read what you
   say. So turn off the microphone here as well.
+- **Several people can share a laptop.** The app tells their voices apart. The first one has the name that was typed, and
+  the others are called "Ben 2", "Ben 3" and so on. See [one microphone for several people](#one-microphone-for-several-people).
 - **Wear headphones** if you can. Without them, your microphone hears the others, too, and may caption them a second time
   under your name. Browsers remove some of that, but at least Chrome only what its own tabs play, and not a call in
   another app.
@@ -250,6 +253,29 @@ recognises names by their letters: by a capital in the middle of a sentence, mor
 Japanese, it is other letters, or a さん after it. In German, where every noun has a capital, that does not work for
 ordinary names.
 
+### One microphone for several people
+
+On computers, a small model ([ReDimNet2](https://github.com/PalabraAI/redimnet2), 19 MB) listens to everything between two
+pauses and turns it into 192 numbers, which are similar for all that one person says. With every new piece, the app
+sorts all of them again (`src/speech/voices.ts`). A voice only counts as another person after about four seconds in at
+least two pieces, because anything can sound strange once. Then the sentences before that get the new name as well. If
+somebody else goes on after a pause, a new caption begins.
+
+This is for real recordings of meetings, with one microphone on the table between four people. From these, we took
+everything that only one or two of them said. The last four of the twelve meetings were not used to choose the settings,
+and the results there were just as good.
+
+| | Recordings | Right number of people | Right name |
+|---|---|---|---|
+| Alone | 29, in all 52 minutes | 29 | all the time |
+| Two people | 26 | 25 | 98 % of the time |
+| Alone, and changing between Japanese and English | 12 | 12 | all the time |
+
+That is for single pieces. In the whole app, 90 to 99 % of what two people said in five real conversations of four minutes
+had the right name. The rest is mostly in captions with both of them, because one went on without a pause, or only said a
+word such as "Yes". A voice from a loudspeaker counts as a person, too. What the app knows about a voice stays in the page,
+and is gone when you leave the room.
+
 ### Names and terms
 
 Whoever creates a room can list names, products and jargon that people will probably use, one per line:
@@ -358,6 +384,7 @@ has the current state.
 | `src/speech/captioner.ts` | Microphone in, captions out |
 | `src/speech/plans.ts`, `src/speech/crashes.ts` | Which model runs on which device |
 | `src/speech/second-look.ts`, `src/speech/sounds.ts` | Finds the terms that a model has misheard |
+| `src/speech/voices.ts`, `src/speech/speakers.ts` | Tells apart the people at one microphone |
 | `src/speech/doubts.ts` | Finds the words that a model was not sure of, and what else they could be |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
@@ -388,6 +415,8 @@ Speech models: [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohe
 (Apache 2.0) in a [smaller version](https://huggingface.co/XiaoYunKSJ/cohere-transcribe-2.0-nano-ONNX-263MB) by
 XiaoYunKSJ, run by a pre-release of [Transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0) and
 ONNX Runtime Web (MIT), and [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) by Telegram (GPL 3.0 or later).
+Voices: [ReDimNet2](https://github.com/PalabraAI/redimnet2) by Palabra.ai (MIT), in the
+[version for ONNX Runtime](https://huggingface.co/lzrhahahahaha/ReDimNet2-ONNX) by lzrhahahahaha.
 Translation: the engine and models of [Firefox Translations](https://github.com/mozilla/translations) by Mozilla
 (MPL 2.0). QR codes: [uqr](https://github.com/unjs/uqr) by Anthony Fu and Project Nayuki (MIT).
 

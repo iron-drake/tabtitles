@@ -27,10 +27,15 @@ export interface Caption {
   translation?: string;
   /** When they began to say it, in milliseconds since 1970, by the clock of their device. */
   at?: number;
+  /** Somebody else at the same microphone: 1 is the second person, and so on. */
+  voice?: number;
 }
 
+/** What the others at somebody's microphone are called: "Ben 2", "Ben 3". */
+export const nameOfVoice = (name: string, voice = 0) => (voice ? `${name} ${voice + 1}` : name);
+
 /** What the speaker's browser knows about a caption. The server and the room's key add the rest. */
-export type OwnCaption = Pick<Caption, 'id' | 'text' | 'final' | 'lang' | 'translation' | 'at'>;
+export type OwnCaption = Pick<Caption, 'id' | 'text' | 'final' | 'lang' | 'translation' | 'at' | 'voice'>;
 
 // ---- What the server sees ----
 
@@ -44,7 +49,7 @@ export type SealedCaption = Pick<Caption, 'id' | 'speaker' | 'color' | 'final'> 
 
 export type OwnSealedCaption = Omit<SealedCaption, 'speaker' | 'color'>;
 
-export type CaptionContent = Pick<Caption, 'name' | 'text' | 'lang' | 'translation' | 'at'>;
+export type CaptionContent = Pick<Caption, 'name' | 'text' | 'lang' | 'translation' | 'at' | 'voice'>;
 
 /** The names and terms to expect in a room, and how often this list has been changed. */
 export interface SealedTerms {

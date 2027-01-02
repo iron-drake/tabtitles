@@ -25,6 +25,8 @@ export interface Piece {
   draft: boolean;
   /** This device is slow. */
   hurry: boolean;
+  /** Somebody else has gone on after this pause. */
+  cut?: Pause;
 }
 
 export interface Reading extends Transcript {
@@ -49,9 +51,9 @@ export class Sentences {
   }
 
   /** Making sure whether a sentence has ended takes a moment, so `show` already gets what is known before that. */
-  async read({ audio, pauses, draft, hurry }: Piece, hear: Hear, show: (soFar: Transcript) => void): Promise<Reading> {
+  async read({ audio, pauses, draft, hurry, cut: other }: Piece, hear: Hear, show: (soFar: Transcript) => void): Promise<Reading> {
     const known = this.#texts.get(audio.length);
-    if (known && !draft) return known;
+    if (known && !draft && !other) return known;
     const last = pauses.findLast(({ samples }) => this.#texts.has(samples));
     if (hurry && last && audio.length > HURRY_SAMPLES) return { ...this.#texts.get(last.samples)!, until: last };
     // Mid-speech, the audio stops halfway through the last word and the model guesses the rest of it.
@@ -64,6 +66,12 @@ export class Sentences {
       this.#texts.set(samples, text);
       return text;
     };
+
+    if (other) {
+      const before = await upTo(other);
+      const after = await hear(audio.subarray(other.samples), draft, before.heard.language);
+      return after.text ? { ...before, until: other, rest: sure(after) } : before;
+    }
 
     const pause = pauses.findLast((pause) => isLong(pause) && !this.#inside.has(pause.samples));
     let after: Transcript | undefined;

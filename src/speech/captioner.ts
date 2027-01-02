@@ -19,6 +19,7 @@ import { Recognizer, type LoadingNews } from './recognizer.ts';
 import { SAMPLE_RATE, duration, type Cut, type Pause, type SegmentEvent } from './segmenter.ts';
 import { Sentences, type Hear, type Reading } from './sentences.ts';
 import type { Doubt, Transcript } from './serve.ts';
+import type { Speakers } from './speakers.ts';
 import { isTelephone } from './telephone.ts';
 import type { DetectorNews } from './vad.worker.ts';
 
@@ -54,10 +55,13 @@ export interface StartOptions {
   pair: Pair;
   wish: Wish;
   /**
-   * Called repeatedly for one `id` as the text improves. An empty final means nothing was said. `at` is when it began.
+   * Called repeatedly for one `id` as the text improves. An empty final means nothing was said. `at` is when it began, and
+   * `voice` who has said it, if there are `speakers`: 0 is the first person at this microphone.
    * May still be called after `stop()`, for the last words before it.
    */
-  onCaption(caption: { id: string; text: string; final: boolean; lang: Language; at: number }): void;
+  onCaption(caption: { id: string; text: string; final: boolean; lang: Language; at: number; voice?: number }): void;
+  /** Tells apart the people at this microphone. */
+  speakers?: Speakers;
   /** Names and terms that they will probably use, one per line. Asked again for every sentence, because they can change. */
   terms(): string;
   /** What the people who are there may be called. They can change, too. */
@@ -84,6 +88,8 @@ interface Session extends StartOptions {
   before?: Language;
   /** Missing between two utterances. */
   part?: Part;
+  /** The newest version of what is being said. */
+  latest?: Job;
   /** So many captions have begun. */
   count: number;
 }
@@ -179,6 +185,7 @@ export class Captioner {
     const id = Date.now().toString(36);
     const session: Session = { ...options, id, abort, recognizer, open: new Map(), count: 0 };
     this.#session = session;
+    if (options.speakers) options.speakers.onheard = () => this.#lookForOthers(session);
     try {
       this.#events.status({ state: 'starting', step: 'microphone' });
       let microphone = await openMicrophone(options.microphone);
@@ -332,15 +339,30 @@ export class Captioner {
       return;
     }
     if (type === 'end') session.part = undefined;
-    this.#queue.add({
+    const paused = type === 'snapshot' && event.paused;
+    const job: Job = {
       session,
       utterance: id,
       audio: event.audio.subarray(from),
       pauses: pausesAfter(from, event.pauses),
       final: type === 'end',
-      paused: type === 'snapshot' && event.paused,
+      paused,
       at,
-    });
+    };
+    session.speakers?.listen(job.audio, job.pauses, type === 'end' || paused);
+    job.cut = session.speakers?.change(job.audio, job.pauses)?.samples;
+    session.latest = job;
+    this.#queue.add(job);
+  }
+
+  /** It takes a moment to recognise a voice. So perhaps somebody else has gone on after a pause, and only shows now. */
+  #lookForOthers(session: Session): void {
+    const { latest } = session;
+    if (!latest || !session.open.has(latest.utterance)) return; // it is finished
+    const cut = session.speakers!.change(latest.audio, latest.pauses)?.samples;
+    if (cut === undefined || cut === latest.cut) return;
+    session.latest = { ...latest, cut };
+    this.#queue.add(session.latest);
   }
 
   #written(job: Job, reading: Reading | null): void {
@@ -357,7 +379,8 @@ export class Captioner {
         pauses: pausesAfter(until.samples, pauses),
         at: at + Math.round((duration(until.samples, before) / SAMPLE_RATE) * 1000),
       };
-      this.#show({ ...job, audio: audio.subarray(0, until.samples), final: true }, text);
+      next.cut = session.speakers?.change(next.audio, next.pauses)?.samples;
+      this.#show({ ...job, audio: audio.subarray(0, until.samples), pauses: before.slice(0, -1), final: true }, text);
       session.open.set(next.utterance, new Sentences(final && rest ? [next.audio.length, rest] : undefined));
       if (final) this.#queue.addRest(next);
       else {
@@ -371,7 +394,7 @@ export class Captioner {
     this.#reportOn();
   }
 
-  #show({ session, utterance, audio, final, at }: Job, { text = '', heard, doubts = [] }: Partial<Transcript> = {}): void {
+  #show({ session, utterance, audio, pauses, final, at }: Job, { text = '', heard, doubts = [] }: Partial<Transcript> = {}): void {
     if (!session.open.has(utterance)) return; // this version took longer than the last one
     const lang = heard?.language ?? session.pair[0]; // which does not matter without a text
     // The first words come a little later rather than in the wrong language.
@@ -384,7 +407,8 @@ export class Captioner {
         this.#telephone = isTelephone(audio) ? this.#telephone + 1 : 0;
       }
     }
-    if (final || (text && !tooEarly)) session.onCaption({ id: utterance, text, final, lang, at });
+    const voice = session.speakers?.who(audio, pauses, final && text ? utterance : undefined);
+    if (final || (text && !tooEarly)) session.onCaption({ id: utterance, text, final, lang, at, voice });
   }
 
   async #decode(job: Job): Promise<Reading | null> {
@@ -401,7 +425,8 @@ export class Captioner {
           return recognizer.transcribe(part, session.pair, { before, terms: session.terms(), names: session.names(), draft });
         };
         const show = (soFar: Transcript) => !job.final && this.#show(job, soFar);
-        const piece = { audio, pauses, draft: !final && !paused, hurry: recognizer.milliseconds > SLOW_MS };
+        const cut = pauses.find(({ samples }) => samples === job.cut);
+        const piece = { audio, pauses, draft: !final && !paused, hurry: recognizer.milliseconds > SLOW_MS, cut };
         const reading = await sentences.read(piece, hear, show);
         const { text } = reading;
         if (session === this.#session && (text || audio.length >= UNCLEAR_SAMPLES)) this.#unclear = !text;

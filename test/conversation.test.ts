@@ -87,6 +87,16 @@ test('the file has a name that sorts well, and an old version of the page may no
   assert.match(await file.text(), /\n\nAnn\nHello\.\n\nAnn, .+\nAgain\.\n$/);
 });
 
+test('others at the same microphone have their own paragraphs', () => {
+  const text = textOf(
+    caption('Ben', 'Shall we go?'),
+    caption('Ben', 'Yes.', { name: 'Ben 2', voice: 1 }),
+    caption('Ben', 'Then let us go.', { name: 'Ben 2', voice: 1 }),
+    caption('Ben', 'Wait.'),
+  );
+  assert.deepEqual(text.trim().split('\n\n').slice(1), ['Ben, 12:00\nShall we go?', 'Ben 2, 12:00\nYes. Then let us go.', 'Ben, 12:00\nWait.']);
+});
+
 test('the small window begins with what was said last', () => {
   const conversation = new Conversation();
   for (const text of ['One.', 'Two.', 'Three.']) conversation.add(caption('Ann', text));

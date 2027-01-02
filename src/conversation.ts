@@ -27,6 +27,11 @@ export class Conversation {
     return this.#finished.slice(-most);
   }
 
+  /** The newest version of a caption. */
+  find(speaker: string, id: string): Caption | undefined {
+    return this.#captions.get(`${speaker}/${id}`);
+  }
+
   /** Adds a caption, or a newer version of it. */
   add(caption: Caption): void {
     const key = `${caption.speaker}/${caption.id}`;
@@ -80,7 +85,8 @@ function inParagraphs(said: readonly Caption[]): Caption[][] {
   for (const caption of said) {
     const last = paragraphs.at(-1);
     const before = last?.at(-1);
-    const goesOn = before?.speaker === caption.speaker && before.lang === caption.lang && minuteOf(before) === minuteOf(caption);
+    const isSamePerson = before?.speaker === caption.speaker && before.voice === caption.voice;
+    const goesOn = isSamePerson && before.lang === caption.lang && minuteOf(before) === minuteOf(caption);
     if (goesOn) last!.push(caption);
     else paragraphs.push([caption]);
   }
