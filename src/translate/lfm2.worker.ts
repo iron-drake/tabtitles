@@ -61,6 +61,9 @@ async function load(news: News): Promise<Model> {
   const weights = await arrange(files.open(WEIGHTS).body!, layout);
   const session = await ort.InferenceSession.create(plan, {
     executionProviders: ['webgpu'],
+    // By itself, the runtime merges steps until one of them needs 10 buffers. Firefox on a Mac only allows 9, and every
+    // browser at least 8. Like this, none needs more than that.
+    graphOptimizationLevel: 'basic',
     externalData: [{ path: FILE, data: weights }],
     // What it keeps in mind never leaves the GPU.
     preferredOutputLocation: Object.fromEntries(results.map((name) => [name, name === 'next' ? 'cpu' : 'gpu-buffer'])),
