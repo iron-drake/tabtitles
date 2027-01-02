@@ -108,6 +108,7 @@ function ask(question: Extract<ClientMessage, { type: 'create' | 'find' }>): Pro
 export class RoomClient {
   #room: string;
   #name: string;
+  #tokenKey: string;
   /** Those that this tab remembers, and after the first welcome those that the room really has. */
   #languages: Pair;
   #events: RoomEvents;
@@ -129,10 +130,12 @@ export class RoomClient {
   #incoming = Promise.resolve();
   #you = '';
 
-  /** `room` is its code. */
-  constructor(room: string, name: string, languages: Pair, events: RoomEvents) {
+  /** `room` is its code. One page can be there several times, as different people, if it gives them a `role` each. */
+  constructor(room: string, name: string, languages: Pair, events: RoomEvents, role = '') {
     this.#room = room;
     this.#name = name;
+    // The token identifies this tab to the server, so that a reload or reconnect is not a new person.
+    this.#tokenKey = `token:${room}${role && `:${role}`}`;
     this.#languages = languages;
     this.#events = events;
     this.#connect();
@@ -174,11 +177,6 @@ export class RoomClient {
     const socket = this.#socket;
     this.#socket = null;
     void this.#outgoing.then(() => socket?.close(1000)); // after what is still being encrypted
-  }
-
-  // The token identifies this tab to the server, so that a reload or reconnect is not a new person.
-  get #tokenKey(): string {
-    return `token:${this.#room}`;
   }
 
   #connect(): void {

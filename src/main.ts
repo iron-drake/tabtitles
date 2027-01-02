@@ -2,7 +2,8 @@ import '@fontsource-variable/atkinson-hyperlegible-next';
 import { renderSVG } from 'uqr';
 import './style.css';
 import { LANGUAGES, isPair, type Language, type Pair } from '../shared/languages.ts';
-import { nameOfVoice, type Caption, type OwnCaption, type Person } from '../shared/protocol.ts';
+import { nameOfSound, nameOfVoice, type Caption, type MicState, type Origin, type OwnCaption, type Person } from '../shared/protocol.ts';
+import { canShareSound, chooseSound, type ComputerSound } from './computer-sound.ts';
 import { Conversation } from './conversation.ts';
 import { Correction } from './correction.ts';
 import { isWrittenIn, languageName, preferredLanguage } from './languages.ts';
@@ -10,9 +11,11 @@ import { Player, asFile, samplesOf } from './playback.ts';
 import { RoomClient, createRoom, findRoom } from './room-client.ts';
 import { problemWith, roomKeys, tidyCode } from './room-keys.ts';
 import { SmallWindow } from './small-window.ts';
-import { Captioner, type Status } from './speech/captioner.ts';
+import { Captioner, type StartOptions, type Status } from './speech/captioner.ts';
 import { unchanged, type Span } from './speech/changes.ts';
 import { noticeCrash, nowUsing } from './speech/crashes.ts';
+import { Detector } from './speech/detector.ts';
+import { Models } from './speech/models.ts';
 import {
   MODELS,
   PLANS,
@@ -27,7 +30,7 @@ import {
   type Plan,
   type Wish,
 } from './speech/plans.ts';
-import { Speakers } from './speech/speakers.ts';
+import { Speakers, VoiceModel } from './speech/speakers.ts';
 import { merge, namesAdded, namesOf, termsIn } from './term-list.ts';
 import { MAX_RECORDED, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
@@ -48,6 +51,7 @@ const betterBox = $<HTMLInputElement>('better');
 const roomView = $('room');
 const microphoneSelect = $<HTMLSelectElement>('microphone');
 const micButton = $<HTMLButtonElement>('mic');
+const soundButton = $<HTMLButtonElement>('sound');
 const termsPanel = $<HTMLDetailsElement>('expect');
 const termsInput = $<HTMLTextAreaElement>('terms');
 const download = $<HTMLProgressElement>('download');
@@ -66,20 +70,46 @@ let isDeviceKnown = false;
 let client: RoomClient | null = null;
 let me: Person | undefined;
 let micOn = false;
+let micStatus: Status = { state: 'off' };
 const translator = new LiveTranslator(
   (from, to, tell) => openTranslator(from, to, tell, wantsBetter()),
   publish,
   showTranslationStatus,
 );
-const captioner = new Captioner({
+const models = new Models();
+const shared = { models, detector: new Detector() };
+const captioner = new Captioner(shared, {
   status: showStatus,
   level: (level) => micButton.style.setProperty('--level', level.toFixed(2)),
 });
+/** What another tab or an app plays. In the room, it is somebody of its own: "Ben's tab". */
+const sound = {
+  captioner: new Captioner(shared, {
+    status: showSound,
+    level: (level) => soundButton.style.setProperty('--level', level.toFixed(2)),
+  }),
+  client: null as RoomClient | null,
+  person: undefined as Person | undefined,
+  speakers: undefined as Speakers | undefined,
+  from: 'tab' as Origin,
+  status: { state: 'off' } as Status,
+};
+/** What the ids of its captions begin with. */
+const SOUND = 'sound-';
+const isListening = () => micOn || sound.status.state !== 'off';
+/** As whom this page has written a caption. */
+const writerOf = (id: string) => (id.startsWith(SOUND) ? { client: sound.client, person: sound.person } : { client, person: me });
+const isOurs = (speaker: string) => speaker === me?.id || speaker === sound.person?.id;
 /** What the speech model was given for the last captions of this person, and what it was not sure of. Nobody else gets that. */
 const recordings = new Map<string, { sound: Blob; doubts: readonly Span[] }>();
-const player = new Player((playing) => (captioner.paused = playing)); // or this would be captioned as well
-/** Tells apart the people at this microphone. On a phone, there is usually only one. */
+/** What it plays would be captioned as well. */
+const player = new Player((playing) => {
+  captioner.paused = playing;
+  sound.captioner.paused = playing && sound.from === 'computer';
+});
+/** Tell apart the people at this microphone. On a phone, there is usually only one. */
 let speakers: Speakers | undefined;
+let voiceModel: VoiceModel | undefined;
 /** The speech model needs one processor for itself, and so do the page and the translator. */
 const canTellVoices = () => !device.phone && navigator.hardwareConcurrency >= 4;
 /** Who of them has said each caption. */
@@ -409,11 +439,14 @@ function enterRoom(): void {
   openPanes();
   if (conversation.room !== room) conversation = { room, said: new Conversation() };
   showStatus({ state: 'off' });
+  showSound({ state: 'off' });
   terms = [];
   addedByOthers.clear();
   met.clear();
-  speakers = canTellVoices() ? new Speakers() : undefined;
-  if (speakers) speakers.onchange = itWas;
+  voiceModel = canTellVoices() ? new VoiceModel() : undefined;
+  speakers = voiceModel && new Speakers(voiceModel);
+  sound.speakers = voiceModel && new Speakers(voiceModel);
+  if (speakers && sound.speakers) speakers.onchange = sound.speakers.onchange = itWas;
   fill(termsInput, terms);
   termsPanel.open = false;
   void keepScreenOn();
@@ -432,7 +465,7 @@ function enterRoom(): void {
       announcing = true;
       read(reading);
       // Ours are already shown, unless we said them before the first connection.
-      if (caption.speaker !== me?.id || caption.final) show(caption);
+      if (!isOurs(caption.speaker) || caption.final) show(caption);
     },
     offline(ended) {
       if (ended) return leave(ended);
@@ -448,6 +481,7 @@ function followRoom(languages: Pair): void {
   translator.forget();
   rememberLanguages(room, pair);
   openPanes();
+  sound.captioner.stop();
   if (micOn) startCaptions();
 }
 
@@ -462,11 +496,14 @@ function openPanes(): void {
 
 function show(caption: Caption, isOld?: boolean): void {
   // Next to the original, which is what the app thinks it heard.
-  const recording = caption.speaker === me?.id ? recordings.get(caption.id) : undefined;
+  const recording = isOurs(caption.speaker) ? recordings.get(caption.id) : undefined;
   const recorded = recording && {
     play: () => player.play(recording.sound),
     doubts: recording.doubts,
-    correct: (doubt?: Span) => correction.open(caption, doubt),
+    correct(doubt?: Span) {
+      $('correction-title').textContent = `What did ${caption.id.startsWith(SOUND) ? 'they' : 'you'} say?`;
+      correction.open(caption, doubt);
+    },
   };
   panes.forEach((pane, i) => pane.show(caption, isOld, pair[i] === caption.lang ? recorded : undefined));
   small.show(caption, isOld);
@@ -488,7 +525,7 @@ const correction = new Correction($('correction'), {
   async others({ id, text, lang }, doubt) {
     const recording = recordings.get(id);
     if (!recording) return [];
-    return captioner.reconsider(await samplesOf(recording.sound), pair, { ...doubt, text, language: lang as Language });
+    return models.reconsider(await samplesOf(recording.sound), pair, { ...doubt, text, language: lang as Language });
   },
   correct({ id, text: before, lang, at }, text) {
     const other = pair.find((language) => language !== lang)!;
@@ -601,17 +638,19 @@ function leave(notice: string): void {
 
 function closeRoom(): void {
   captioner.stop();
+  sound.captioner.stop();
   player.stop();
   recordings.clear();
-  speakers?.close();
+  voiceModel?.close();
   voices.clear();
   correction.close();
   small.close();
   if (wantsBetter()) freeTranslators(); // somebody who only reads the next time does not need it
   else translator.forget();
   client?.leave();
-  client = null;
-  me = undefined;
+  sound.client?.leave();
+  client = sound.client = null;
+  me = sound.person = undefined;
   void wakeLock?.release();
 }
 
@@ -639,13 +678,17 @@ function showPeople(people: Person[], myId: string | undefined): void {
 // ---- Microphone ----
 
 function startCaptions(): void {
-  const here = client;
   prepareTranslator();
-  void captioner.start({
+  const ended = 'The microphone was disconnected.';
+  void captioner.start({ ...captioning(), microphone: recall('microphone') ?? undefined, speakers, ended });
+}
+
+/** What is the same for everything that the page listens to. */
+function captioning(): Omit<StartOptions, 'ended'> {
+  const here = client;
+  return {
     pair,
     wish: wish(),
-    microphone: recall('microphone') ?? undefined,
-    speakers,
     terms: () => terms.join('\n'),
     names: () => namesOf([...met]),
     onSound(id, samples, doubts) {
@@ -661,7 +704,7 @@ function startCaptions(): void {
       publish(caption);
       translator.add(caption, pair);
     },
-  });
+  };
 }
 
 let microphoneInUse = '';
@@ -690,15 +733,17 @@ navigator.mediaDevices?.addEventListener('devicechange', () => void listMicropho
 
 function publish(caption: OwnCaption): void {
   const voice = voices.get(caption.id) || undefined; // by now, it can be another one than when the translation began
+  const { client, person } = writerOf(caption.id);
   client?.caption({ ...caption, voice });
   // Shown right away, without waiting for the server to send it back.
-  if (me) show({ ...caption, voice, speaker: me.id, name: nameOfVoice(me.name, voice), color: me.color });
+  if (person) show({ ...caption, voice, speaker: person.id, name: nameOfVoice(person.name, voice), color: person.color });
 }
 
 /** With everything that somebody says, the app knows their voice better. So it can still find out who has said something. */
 function itWas(id: string, voice: number): void {
   voices.set(id, voice);
-  const said = me && conversation.said.find(me.id, id);
+  const { person } = writerOf(id);
+  const said = person && conversation.said.find(person.id, id);
   if (!said?.final) return;
   const { text, final, lang, translation, at } = said;
   publish({ id, text, final, lang, translation, at });
@@ -715,62 +760,87 @@ function prepareTranslator(): void {
   showTranslationStatus();
 }
 
-addEventListener('online', () => micOn && prepareTranslator()); // in case it could not be loaded before
+addEventListener('online', () => isListening() && prepareTranslator()); // in case it could not be loaded before
 
 function showTranslationStatus(): void {
-  const text = micOn ? translator.message(pair, wantsBetter() && !lfm2.problem ? LFM2.megabytes : undefined) : '';
-  if ($('translation-status').textContent !== text) $('translation-status').textContent = text;
+  const text = isListening() ? translator.message(pair, wantsBetter() && !lfm2.problem ? LFM2.megabytes : undefined) : '';
+  write('translation-status', text);
 }
 
+/** Only if it is something else, or a screen reader would read it out again. */
+function write(id: string, text: string, isProblem = false): void {
+  const line = $(id);
+  if (line.textContent !== text) line.textContent = text;
+  line.classList.toggle('problem', isProblem);
+}
+
+const micStateOf = (status: Status): MicState =>
+  status.state === 'off' ? 'off'
+  : status.state === 'starting' ? 'loading'
+  : status.speaking ? 'speaking'
+  : 'listening';
+
+const BEHIND = 'This device is falling behind. Captions will be late.';
+
+/** Of the microphone. */
 function showStatus(status: Status): void {
-  const wasOn = micButton.classList.contains('on');
+  const wasOn = micStatus.state === 'on';
+  micStatus = status;
   micOn = status.state !== 'off';
   micButton.textContent = micOn ? 'Turn microphone off' : 'Turn microphone on';
   micButton.classList.toggle('on', status.state === 'on');
-  download.hidden = true;
-  let text = '';
-  let detail = '';
+  client?.mic(micStateOf(status));
   switch (status.state) {
     case 'off':
-      text = status.problem ?? 'Your microphone is off.';
+      write('status-text', status.problem ?? 'Your microphone is off.', !!status.problem);
       if (status.problem) void listMicrophones(); // another one may work
-      client?.mic('off');
       break;
-    case 'starting': {
-      const { plan, loaded = 0, total = 0 } = status;
-      text = status.step === 'microphone' ? 'Allow the microphone to start.' : 'Getting the speech model ready…';
-      if (status.trouble) detail = 'The connection broke off. Trying again…';
-      else if (plan && loaded < total) {
-        detail = `Loading ${plan.name}: ${megabytes(loaded)} of ${megabytes(total)} MB${howFast(plan, loaded)}`;
-        download.value = loaded / total;
-        download.hidden = false;
-      } else if (plan && total) detail = `Starting ${plan.name}…`;
-      client?.mic('loading');
+    case 'starting':
+      write('status-text', status.step === 'microphone' ? 'Allow the microphone to start.' : 'Getting the speech model ready…');
       break;
-    }
     case 'on':
-      text =
+      write(
+        'status-text',
         status.paused ? 'Playing what the app heard. It does not listen meanwhile.'
         : status.silent ? 'Listening, but there is no sound at all. Is your microphone muted?'
-        : status.behind ? 'This device is falling behind. Captions will be late.'
+        : status.behind ? BEHIND
         : status.unclear ? `Listening, but recognising no words. Are you speaking ${names(pair)}?`
         : status.telephone ? 'Listening, but this microphone sounds like a telephone. Another one gives better captions.'
-        : 'Listening. Just talk.';
-      detail = `${onDevice(status.plan)}, ${(status.milliseconds / 1000).toFixed(1)} s per phrase.`;
+        : 'Listening. Just talk.',
+      );
       microphoneInUse = status.microphone;
       if (!wasOn) void listMicrophones();
-      detail += status.problem ? ` ${status.problem}` : whyNotBest(status.plan) + whyNoGpu(status.plan);
-      if (wantsBetter() && lfm2.problem) detail += ` ${LFM2.name} does not work here: ${lfm2.problem}`;
-      else if (wantsBetter() && lfm2.pace) detail += ` ${LFM2.name} translates, ${(lfm2.pace / 1000).toFixed(1)} s per sentence.`;
-      client?.mic(status.speaking ? 'speaking' : 'listening');
+      if (!wasOn && device.phone) prepareTranslator();
       break;
   }
-  $('status').classList.toggle('problem', status.state === 'off' && !!status.problem);
-  if ($('status-text').textContent !== text) $('status-text').textContent = text; // do not re-announce
-  $('status-detail').textContent = detail;
-  if (device.phone && !wasOn && status.state === 'on') prepareTranslator();
+  showModel();
+}
+
+/** The speech model, which is the same for the microphone and for a tab, and the translator. */
+function showModel(): void {
+  const both = [micStatus, sound.status];
+  const status = both.find((each) => each.state === 'starting' && each.plan) ?? both.find(({ state }) => state === 'on');
+  let detail = '';
+  download.hidden = true;
+  if (status?.state === 'starting') {
+    const { plan, loaded = 0, total = 0 } = status;
+    if (status.trouble) detail = 'The connection broke off. Trying again…';
+    else if (plan && loaded < total) {
+      detail = `Loading ${plan.name}: ${megabytes(loaded)} of ${megabytes(total)} MB${howFast(plan, loaded)}`;
+      download.value = loaded / total;
+      download.hidden = false;
+    } else if (plan && total) detail = `Starting ${plan.name}…`;
+    modelInUse = plan?.id;
+  } else if (status?.state === 'on') {
+    const { plan, milliseconds, problem } = status;
+    detail = `${onDevice(plan)}, ${(milliseconds / 1000).toFixed(1)} s per phrase.`;
+    detail += problem ? ` ${problem}` : whyNotBest(plan) + whyNoGpu(plan);
+    if (wantsBetter() && lfm2.problem) detail += ` ${LFM2.name} does not work here: ${lfm2.problem}`;
+    else if (wantsBetter() && lfm2.pace) detail += ` ${LFM2.name} translates, ${(lfm2.pace / 1000).toFixed(1)} s per sentence.`;
+    modelInUse = plan.id;
+  } else modelInUse = undefined;
+  write('status-detail', detail);
   showTranslationStatus();
-  modelInUse = status.state === 'off' ? undefined : status.plan?.id;
   nowUsing(modelInUse);
 }
 let modelInUse: string | undefined;
@@ -795,6 +865,73 @@ micButton.onclick = () => {
   else leave('Enter your name to speak.'); // reading along does not need one
 };
 $('leave').onclick = () => history.back(); // to the join page, which is always the step before a room
+
+// ---- The sound of another tab or an app ----
+
+soundButton.hidden = !canShareSound();
+soundButton.onclick = () => {
+  if (sound.status.state === 'off') void listenToComputer();
+  else sound.captioner.stop();
+};
+
+async function listenToComputer(): Promise<void> {
+  const here = client;
+  write('sound-status', 'Choose a tab or an app. The switch for its audio has to be on.');
+  try {
+    const chosen = await chooseSound();
+    if (chosen && here && here === client) return startSound(chosen);
+    chosen?.stream.getTracks().forEach((track) => track.stop()); // they have left the room in the meantime
+    showSound({ state: 'off' });
+  } catch (error) {
+    showSound({ state: 'off', problem: (error as Error).message });
+  }
+}
+
+function startSound({ stream, from }: ComputerSound): void {
+  sound.from = from;
+  const stop = (problem: string) => {
+    sound.captioner.stop();
+    showSound({ state: 'off', problem });
+  };
+  sound.client?.leave(); // it can have another name now
+  sound.client = new RoomClient(
+    room,
+    nameOfSound(nameInput.value, from),
+    pair,
+    {
+      welcome: ({ you, people }) => (sound.person = people.find(({ id }) => id === you)),
+      offline: (ended) => ended && stop(ended),
+      // The other client gets these as well.
+      people() {},
+      caption() {},
+      terms() {},
+    },
+    'sound',
+  );
+  prepareTranslator();
+  const ended = `The ${from} is not shared any more.`;
+  void sound.captioner.start({ ...captioning(), stream, prefix: SOUND, speakers: sound.speakers, ended });
+}
+
+function showSound(status: Status): void {
+  sound.status = status;
+  const { from } = sound;
+  soundButton.textContent = status.state === 'off' ? 'Listen to a tab or app' : `Stop listening to the ${from}`;
+  soundButton.classList.toggle('on', status.state === 'on');
+  sound.client?.mic(micStateOf(status));
+  write(
+    'sound-status',
+    status.state === 'off' ? (status.problem ?? '')
+    : status.state === 'starting' ? `Getting ready to listen to the ${from}…`
+    : status.silent ? `Listening to the ${from}, which is silent at the moment.`
+    : status.behind ? BEHIND
+    : status.unclear ? `Listening to the ${from}, but recognising no words. Is it in ${names(pair)}?`
+    : `Listening to the ${from}.`,
+    status.state === 'off' && !!status.problem,
+  );
+  showModel();
+}
+
 /** Someone reading along may not touch the screen for a long time. Browsers undo this when the page is hidden. */
 let wakeLock: WakeLockSentinel | undefined;
 async function keepScreenOn(): Promise<void> {

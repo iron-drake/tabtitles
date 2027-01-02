@@ -34,6 +34,13 @@ export interface Caption {
 /** What the others at somebody's microphone are called: "Ben 2", "Ben 3". */
 export const nameOfVoice = (name: string, voice = 0) => (voice ? `${name} ${voice + 1}` : name);
 
+/** What people can listen to besides their microphone. */
+export type Origin = 'tab' | 'app' | 'computer';
+
+/** What that is called, because it is somebody of its own in the room: "Ben's tab". Short enough for a number behind it. */
+export const nameOfSound = (name: string, from: Origin) => `${clean(name, 25) || NOBODY}'s ${from}`;
+export const isSound = (name: string) => /'s (tab|app|computer)$/.test(name);
+
 /** What the speaker's browser knows about a caption. The server and the room's key add the rest. */
 export type OwnCaption = Pick<Caption, 'id' | 'text' | 'final' | 'lang' | 'translation' | 'at' | 'voice'>;
 

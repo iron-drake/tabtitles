@@ -34,12 +34,46 @@ const MOST_SAID = 200;
 /** So many pieces can wait for a model that is not loaded yet, or too slow. */
 const MOST_WAITING = 20;
 
-export class Speakers {
-  #voices = new Voices();
+/** Hears whose voice it is. The people at the microphone and those in another tab share it, because it takes up memory. */
+export class VoiceModel {
   #worker: Worker | undefined;
-  /** What to do with the answers of the model, in this order. */
+  /** What to do with its answers, in this order. */
   #waiting: ((voice: Float32Array) => void)[] = [];
   #broken = false;
+
+  get isBusy(): boolean {
+    return this.#waiting.length > 0;
+  }
+
+  hear(audio: Float32Array, then: (voice: Float32Array) => void): void {
+    if (this.#broken || this.#waiting.length >= MOST_WAITING) return;
+    this.#worker ??= this.#start();
+    this.#waiting.push(then);
+    const part = audio.slice(0, LONGEST_SAMPLES);
+    this.#worker.postMessage(part, [part.buffer]);
+  }
+
+  #start(): Worker {
+    const worker = new Worker(new URL('./voices.worker.ts', import.meta.url), { type: 'module', name: 'voices' });
+    worker.onmessage = ({ data }: MessageEvent<Float32Array>) => this.#waiting.shift()!(data);
+    // Then everything is said by one person, as without it.
+    worker.onerror = ({ message }) => {
+      console.warn('Voices cannot be told apart.', message);
+      this.close();
+    };
+    return worker;
+  }
+
+  close(): void {
+    this.#broken = true;
+    this.#worker?.terminate();
+    this.#waiting = [];
+  }
+}
+
+export class Speakers {
+  #model: VoiceModel;
+  #voices = new Voices();
   #pieces = new Map<string, Piece>();
   /** The first guesses, until the whole piece is there. */
   #guesses = new Map<string, number>();
@@ -52,6 +86,10 @@ export class Speakers {
   /** The model has heard another piece. */
   onheard = () => {};
 
+  constructor(model: VoiceModel) {
+    this.#model = model;
+  }
+
   /** Call with every new version of an utterance. `isWhole` if the last piece of it is complete, too. */
   listen(audio: Float32Array, pauses: readonly Pause[], isWhole: boolean): void {
     const parts = split(audio, pauses);
@@ -61,14 +99,14 @@ export class Speakers {
       if (this.#pieces.has(key)) continue;
       const piece: Piece = { seconds: Math.max(0, seconds) };
       this.#pieces.set(key, piece);
-      if (seconds >= SHORTEST_SECONDS) this.#hear(part, (voice) => this.#add(piece, voice));
+      if (seconds >= SHORTEST_SECONDS) this.#model.hear(part, (voice) => this.#add(piece, voice));
     }
     const growing = parts.at(-1)!;
     const beginning = growing.subarray(0, GUESS_SAMPLES);
     const key = keyOf(beginning);
-    if (isWhole || growing.length < GUESS_SAMPLES || this.#guesses.has(key) || this.#waiting.length) return;
+    if (isWhole || growing.length < GUESS_SAMPLES || this.#guesses.has(key) || this.#model.isBusy) return;
     this.#guesses.set(key, this.#last);
-    this.#hear(beginning, (voice) => {
+    this.#model.hear(beginning, (voice) => {
       this.#guesses.set(key, (this.#last = this.#voices.guess(voice, GUESS_SAMPLES / SAMPLE_RATE - QUIET_SECONDS / 2)));
     });
   }
@@ -118,31 +156,6 @@ export class Speakers {
       this.onchange(id, who);
     }
     this.onheard();
-  }
-
-  #hear(audio: Float32Array, then: (voice: Float32Array) => void): void {
-    if (this.#broken || this.#waiting.length >= MOST_WAITING) return;
-    this.#worker ??= this.#start();
-    this.#waiting.push(then);
-    const part = audio.slice(0, LONGEST_SAMPLES);
-    this.#worker.postMessage(part, [part.buffer]);
-  }
-
-  #start(): Worker {
-    const worker = new Worker(new URL('./voices.worker.ts', import.meta.url), { type: 'module', name: 'voices' });
-    worker.onmessage = ({ data }: MessageEvent<Float32Array>) => this.#waiting.shift()!(data);
-    // Then everything is said by one person, as without it.
-    worker.onerror = ({ message }) => {
-      console.warn('Voices cannot be told apart.', message);
-      this.close();
-    };
-    return worker;
-  }
-
-  close(): void {
-    this.#broken = true;
-    this.#worker?.terminate();
-    this.#waiting = [];
   }
 }
 

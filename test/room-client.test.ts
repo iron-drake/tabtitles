@@ -9,8 +9,8 @@ import { after, before, test, type TestContext } from 'node:test';
 import { WebSocketServer } from 'ws';
 import { attachRelay } from '../server/relay.ts';
 import { Rooms } from '../server/rooms.ts';
-import { LIMITS, PURPOSE, type Caption, type Person } from '../shared/protocol.ts';
-import { RoomClient, createRoom, findRoom } from '../src/room-client.ts';
+import { LIMITS, PURPOSE, nameOfSound, type Caption, type Person } from '../shared/protocol.ts';
+import { RoomClient, createRoom, findRoom, type RoomEvents } from '../src/room-client.ts';
 import { newCode, problemWith, roomKeys, tidyCode } from '../src/room-keys.ts';
 
 let server: Server;
@@ -55,9 +55,12 @@ class Speaker {
   #welcomed = Promise.withResolvers<void>();
   client: RoomClient;
 
-  constructor(room: string, name = 'Ann') {
-    this.client = new RoomClient(room, name, ['en', 'ja'], {
-      welcome: ({ people, captions }) => {
+  you = '';
+
+  constructor(room: string, name = 'Ann', role?: string) {
+    const events: RoomEvents = {
+      welcome: ({ you, people, captions }) => {
+        this.you = you;
         this.people = people;
         this.earlier = captions;
         this.#welcomed.resolve();
@@ -66,7 +69,8 @@ class Speaker {
       caption: (caption) => this.received.push(caption),
       terms: (terms) => (this.terms = terms),
       offline: () => (this.#welcomed = Promise.withResolvers()),
-    });
+    };
+    this.client = new RoomClient(room, name, ['en', 'ja'], events, role);
   }
   online(): Promise<void> {
     return this.#welcomed.promise;
@@ -314,6 +318,34 @@ test('the longest texts in any script still get through', { timeout: 20_000 }, a
   await until(() => ann.received.length === 1);
   const [{ name, text, translation }] = ann.received as [Caption];
   assert.deepEqual([name, text, translation].map((s) => [...s!].length), [40, 1000, 1000]);
+  ann.client.leave();
+});
+
+test('what a tab plays is somebody of its own in the room, and the same one when it comes back', { timeout: 20_000 }, async () => {
+  const room = newCode();
+  const ann = new Speaker(room, 'Ann');
+  await ann.online();
+  const listen = async (name: string) => {
+    const tab = new Speaker(room, name, 'sound');
+    await tab.online();
+    return tab;
+  };
+  let tab = await listen(nameOfSound('Ann', 'tab'));
+  await until(() => ann.people.length === 2);
+  assert.deepEqual(ann.people.map(({ id, name }) => [id, name]), [[ann.you, 'Ann'], [tab.you, "Ann's tab"]]);
+  const [, { color, id }] = ann.people as [Person, Person];
+  assert.notEqual(color, ann.people[0]!.color);
+  tab.client.caption({ id: 'sound-1', text: 'Good morning.', final: true, lang: 'en', voice: 1 });
+  await until(() => ann.received.length === 1);
+  assert.deepEqual([ann.received[0]!.speaker, ann.received[0]!.name, ann.received[0]!.color], [id, "Ann's tab 2", color]);
+
+  // Now it is an app. The page does not wait until the other connection is closed.
+  tab.client.leave();
+  tab = await listen(nameOfSound('Ann', 'app'));
+  await until(() => ann.people.at(-1)?.name === "Ann's app");
+  assert.deepEqual(ann.people.map((person) => [person.id, person.color]), [[ann.you, ann.people[0]!.color], [id, color]]);
+  tab.client.leave();
+  await until(() => ann.people.length === 1);
   ann.client.leave();
 });
 

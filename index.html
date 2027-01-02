@@ -186,8 +186,10 @@
         <p class="notice" id="connection" role="alert" hidden>Connection lost. Reconnecting…</p>
         <div class="controls">
           <button class="primary" id="mic"></button>
+          <button id="sound" title="Captions of what it plays, such as a video call" hidden></button>
           <div id="status">
             <p id="status-text" role="status"></p>
+            <p id="sound-status" role="status"></p>
             <p id="status-detail"></p>
             <p id="translation-status" role="status"></p>
             <progress id="download" max="1" aria-label="Loading the model" hidden></progress>
@@ -253,7 +255,10 @@
       <footer>
         <p class="notice" data-copy-of="connection" hidden></p>
         <button class="primary microphone" data-copy-of="mic"></button>
-        <p data-copy-of="status-text"></p>
+        <div>
+          <p data-copy-of="status-text"></p>
+          <p data-copy-of="sound-status"></p>
+        </div>
         <button class="language" title="Show the other language"></button>
       </footer>
     </template>

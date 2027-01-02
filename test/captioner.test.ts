@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import type { Captioner as Captioner_ } from '../src/speech/captioner.ts';
+import type { Captioner as Captioner_, StartOptions, Status } from '../src/speech/captioner.ts';
 import type { Span } from '../src/speech/changes.ts';
+import { Detector } from '../src/speech/detector.ts';
+import { Models } from '../src/speech/models.ts';
 import { SAMPLE_RATE, type Cut, type Pause, type SegmentEvent } from '../src/speech/segmenter.ts';
 import type { AsrRequest, AsrResponse } from '../src/speech/serve.ts';
-import { Speakers } from '../src/speech/speakers.ts';
+import { Speakers, VoiceModel } from '../src/speech/speakers.ts';
 
 // Vite turns these into the address of a file.
 registerHooks({
@@ -16,13 +18,18 @@ registerHooks({
 });
 
 /** What the model was asked to transcribe, how many seconds, and how to answer it. */
-let asked: { seconds: number; answer(text: string, doubts?: Span[]): Promise<void> } | undefined;
+let asked: { seconds: number; answer(text: string, doubts?: Span[]): Promise<void>; crash(): Promise<void> } | undefined;
 /** What the model was asked about a doubt, and what it answers. */
 let reconsidered: { audio: Float32Array; text: string } | undefined;
 let options: AsrResponse;
 let detector: { send(event: SegmentEvent): void; cuts: Cut[] };
 /** What the voice model still has to answer. */
 let heard: (() => void)[] = [];
+/** Those that were started, by their names, and those of the speech models that are still there. */
+let workers: string[] = [];
+let models = 0;
+/** What a speech model waits for before it is ready. */
+let loading = Promise.resolve();
 
 /** Also while a test has stopped the clock. */
 const { setTimeout: realTimeout } = globalThis;
@@ -33,7 +40,11 @@ const settle = async () => {
 
 class PretendedWorker {
   onmessage: (message: { data: AsrResponse | string }) => void = () => {};
+  #isModel: boolean;
   constructor(_: URL, { name }: { name: string }) {
+    workers.push(name);
+    this.#isModel = name === 'speech-to-text';
+    if (this.#isModel) models++;
     if (name === 'voice-detector') queueMicrotask(() => this.onmessage({ data: 'ready' }));
   }
   postMessage(message: AsrRequest | MessagePort | Float32Array) {
@@ -46,7 +57,8 @@ class PretendedWorker {
       message.onmessage = ({ data }) => data && 'samples' in data && cuts.push(data);
       detector = { cuts, send: (event) => message.postMessage(event) };
     } else if (message.type === 'load') {
-      queueMicrotask(() => this.onmessage({ data: { type: 'ready', milliseconds: 100, pace: 1 } }));
+      this.onmessage({ data: { type: 'progress', loaded: 1, total: 2 } });
+      void loading.then(() => this.onmessage({ data: { type: 'ready', milliseconds: 100, pace: 1 } }));
     } else if (message.type === 'reconsider') {
       reconsidered = message;
       queueMicrotask(() => this.onmessage({ data: options }));
@@ -58,10 +70,18 @@ class PretendedWorker {
           this.onmessage({ data: { type: 'text', text, doubts, heard: { language: 'en', clear: true } } });
           await settle();
         },
+        crash: async () => {
+          asked = undefined;
+          this.onmessage({ data: { type: 'error', message: 'the GPU is gone' } });
+          await settle();
+        },
       };
     }
   }
-  terminate() {}
+  terminate() {
+    if (this.#isModel) models--;
+    this.#isModel = false;
+  }
 }
 
 const track = { stop() {}, getSettings: () => ({ deviceId: 'one', channelCount: 1 }) };
@@ -89,19 +109,24 @@ for (const [name, value] of Object.entries({
 }
 const { Captioner } = (await import('../src/speech/captioner.ts')) as { Captioner: typeof Captioner_ };
 
+const newShared = () => ({ models: new Models(), detector: new Detector() });
+
 /** Turns the microphone on. The captions are there in the order in which they appeared, and unfinished ones end with "…". */
-async function listen(speakers?: Speakers) {
+async function listen(speakers?: Speakers, options: Partial<StartOptions> = {}, shared = newShared()) {
   const shown = new Map<string, string>();
   const finished = new Set<string>();
   const sounds: number[] = [];
   const doubts: (readonly Span[])[] = [];
-  const captioner = new Captioner({ status() {}, level() {} });
+  const ids: string[] = [];
+  let status: Status = { state: 'off' };
+  const captioner = new Captioner(shared, { status: (now) => (status = now), level() {} });
   void captioner.start({
     pair: ['en', 'ja'],
     wish: { model: 'tiny', gpu: false },
     speakers,
     terms: () => '',
     names: () => [],
+    ended: 'The microphone was disconnected.',
     onSound(_, audio, doubtful) {
       sounds.push(audio.length / SAMPLE_RATE);
       doubts.push(doubtful);
@@ -109,17 +134,20 @@ async function listen(speakers?: Speakers) {
     onCaption({ id, text, final, voice }) {
       assert.match(id, /^[\w-]{1,40}$/, 'the server refuses any others');
       assert.ok(!finished.has(id), `"${text}" comes after the end of its caption`);
+      ids.push(id);
       if (final) finished.add(id);
       if (final && !text) shown.delete(id);
       else shown.set(id, `${voice ? `${voice + 1}: ` : ''}${text}${final ? '' : '…'}`);
     },
+    ...options,
   });
   await settle();
+  const line = detector;
   const send = async (...events: SegmentEvent[]) => {
-    for (const event of events) detector.send(event);
+    for (const event of events) line.send(event);
     await settle();
   };
-  return { captioner, send, sounds, doubts, captions: () => [...shown.values()] };
+  return { captioner, shared, send, sounds, doubts, ids, status: () => status, captions: () => [...shown.values()] };
 }
 
 const audio = (seconds: number) => new Float32Array(seconds * SAMPLE_RATE);
@@ -157,13 +185,13 @@ test('somebody who thinks in the middle of a sentence gets one caption', async (
 });
 
 test('words that may be wrong are known when the caption is finished, and the model can say what else they could be', async () => {
-  const { captioner, send, doubts } = await listen();
+  const { shared, send, doubts } = await listen();
   await send(start(1), end(1, 2));
   for (let i = 0; i < 400 && !asked; i++) await new Promise((resolve) => realTimeout(resolve, 5));
   await asked!.answer('Thanks, Kristen.', [{ from: 8, to: 15 }]);
   assert.deepEqual(doubts, [[{ from: 8, to: 15 }]]);
 
-  const ask = () => captioner.reconsider(audio(2), ['en', 'ja'], { from: 8, to: 15, text: 'Thanks, Kristen.', language: 'en' });
+  const ask = () => shared.models.reconsider(audio(2), ['en', 'ja'], { from: 8, to: 15, text: 'Thanks, Kristen.', language: 'en' });
   options = { type: 'options', options: [{ from: 8, to: 15, text: 'Kirsten' }] };
   assert.deepEqual(await ask(), [{ from: 8, to: 15, text: 'Kirsten' }]);
   assert.deepEqual([reconsidered?.audio.length, reconsidered?.text], [2 * SAMPLE_RATE, 'Thanks, Kristen.']);
@@ -180,7 +208,7 @@ test('words that may be wrong are known when the caption is finished, and the mo
 
 test('somebody else at the same microphone gets their own captions', async () => {
   heard = [];
-  const speakers = new Speakers();
+  const speakers = new Speakers(new VoiceModel());
   const { send, captions } = await listen(speakers);
   const say = (...parts: [who: number, seconds: number][]) => {
     const sound = new Float32Array(parts.reduce((sum, [, seconds]) => sum + seconds, 0) * SAMPLE_RATE);
@@ -281,4 +309,89 @@ test('the names of captions stay short, however long somebody talks', async () =
     await answer([2, 'I went home.']);
   }
   assert.equal(captions().length, 61);
+});
+
+// ---- The microphone and another tab at the same time ----
+
+/** What a tab plays. */
+function newTab() {
+  const sound = { stopped: false, stop: () => (sound.stopped = true), getSettings: () => ({}), onended: () => {} };
+  return { sound, options: { stream: { getTracks: () => [sound], getAudioTracks: () => [sound] } as never, prefix: 'tab-', ended: 'It is over.' } };
+}
+/** Until the speech model is asked for something. */
+async function question() {
+  for (let i = 0; i < 400 && !asked; i++) await new Promise((resolve) => realTimeout(resolve, 5));
+  return asked!;
+}
+
+test('the microphone and a tab share one speech model and one voice detector', async () => {
+  workers = [];
+  const before = models;
+  const one = await listen();
+  const { sound, options } = newTab();
+  const tab = await listen(undefined, options, one.shared);
+  assert.deepEqual(workers.toSorted(), ['speech-to-text', 'voice-detector']);
+  assert.deepEqual([one.status().state, tab.status().state], ['on', 'on']);
+
+  // Both talk at once.
+  await Promise.all([one.send(start(1), end(1, 2)), tab.send(start(1), end(1, 3))]);
+  for (let i = 0; i < 2; i++) await (await question()).answer(asked!.seconds === 2 ? 'That was me.' : 'That was the tab.');
+  assert.deepEqual([one.captions(), tab.captions()], [['That was me.'], ['That was the tab.']]);
+  assert.ok(tab.ids.every((id) => id.startsWith('tab-')) && one.ids.every((id) => !id.startsWith('tab-')));
+
+  // Without the microphone, the tab goes on.
+  one.captioner.stop();
+  assert.deepEqual([one.status().state, tab.status().state, sound.stopped, models - before], ['off', 'on', false, 1]);
+  await tab.send(start(2), end(2, 3));
+  await answer([3, 'And it goes on.']);
+  assert.deepEqual(tab.captions(), ['That was the tab.', 'And it goes on.']);
+  sound.onended();
+  assert.deepEqual(tab.status(), { state: 'off', problem: 'It is over.' });
+  assert.ok(sound.stopped);
+});
+
+test('whoever stops listening does not take the model away from somebody who waits for it', async () => {
+  workers = [];
+  const { promise, resolve: ready } = Promise.withResolvers<void>();
+  loading = promise;
+  const before = models;
+  const one = await listen();
+  const tab = await listen(undefined, newTab().options, one.shared);
+  for (const { status } of [one, tab]) {
+    const now = status();
+    assert.ok(now.state === 'starting' && now.step === 'model' && now.loaded === 1, 'both see how far the download is');
+  }
+  one.captioner.stop();
+  assert.equal(models - before, 1, 'it is still loading');
+  ready();
+  await settle();
+  assert.deepEqual([one.status().state, tab.status().state], ['off', 'on']);
+  assert.equal(workers.filter((name) => name === 'speech-to-text').length, 1);
+
+  // But it stops when nobody waits any more.
+  loading = new Promise(() => {});
+  const other = await listen(undefined, {}, newShared());
+  assert.equal(models - before, 2);
+  other.captioner.stop();
+  assert.equal(models - before, 1);
+  loading = Promise.resolve();
+});
+
+test('after a crash, both go on with the same new model', async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  workers = [];
+  const before = models;
+  const one = await listen();
+  const tab = await listen(undefined, newTab().options, one.shared);
+  await one.send(start(1), end(1, 2));
+  await (await question()).crash();
+  await answer([2, 'This was not lost.']);
+  await tab.send(start(1), end(1, 3)); // it only notices it now
+  await answer([3, 'And this neither.']);
+  assert.deepEqual([one.captions(), tab.captions()], [['This was not lost.'], ['And this neither.']]);
+  assert.deepEqual([one.status().state, tab.status().state], ['on', 'on']);
+  assert.equal(workers.filter((name) => name === 'speech-to-text').length, 2);
+  assert.equal(models - before, 1);
+  console.warn = warn;
 });
