@@ -141,6 +141,18 @@ test('a caption that its speaker has corrected or deleted does not come back', {
   for (const { client } of [ann, ben]) client.leave();
 });
 
+test('others at the same microphone have a number', { timeout: 20_000 }, async () => {
+  const code = newCode();
+  const [ann, ben] = [new Speaker(code), new Speaker(code, 'Ben')];
+  await Promise.all([ann.online(), ben.online()]);
+  const say = (voice: unknown) => ann.client.caption({ id: 'u1', text: 'Hello.', final: true, lang: 'en', voice: voice as number });
+  for (const voice of [undefined, 1, 2, 0, -1, 'somebody', 1e9]) say(voice);
+  await until(() => ben.received.length === 7);
+  assert.deepEqual(ben.received.slice(0, 4).map(({ name, voice }) => [name, voice]), [['Ann', undefined], ['Ann 2', 1], ['Ann 3', 2], ['Ann', undefined]]);
+  assert.ok(ben.received.slice(4).every(({ voice }) => voice === undefined), 'whatever the browser of somebody else sends');
+  for (const { client } of [ann, ben]) client.leave();
+});
+
 test('a caption can be corrected during an outage', { timeout: 20_000 }, async () => {
   const code = newCode();
   const ann = new Speaker(code);

@@ -122,6 +122,20 @@ test('what is known from a longer text is not heard again', async () => {
   assert.deepEqual(said.heard, []);
 });
 
+test('if somebody else goes on, their words are not in the same caption, whatever the text looks like', async () => {
+  const said = speech('And then we', 0.4, 'no, wait. That is', 0.3, 'not true.');
+  const sentences = new Sentences();
+  const piece = { audio: said.audio, pauses: said.pauses, draft: false, hurry: false };
+  assert.equal((await sentences.read(piece, said.hear, () => {})).text, 'And then we no, wait. That is not true.');
+  const reading = await sentences.read({ ...piece, cut: said.pauses[0] }, said.hear, () => {});
+  assert.deepEqual([reading.text, reading.until, reading.rest?.text], ['And then we.', said.pauses[0], 'no, wait. That is not true.']);
+  const draft = await new Sentences().read({ ...piece, draft: true, cut: said.pauses[0] }, said.hear, () => {});
+  assert.equal(draft.rest?.text, 'no, wait. That is not', 'the last word may only be half');
+  const noise = speech('And then we', 0.4, '(cough)');
+  const last = { audio: noise.audio, pauses: noise.pauses, draft: false, hurry: false, cut: noise.pauses[0] };
+  assert.ok(!isCut(await new Sentences().read(last, noise.hear, () => {})), 'a cough is not a sentence by somebody else');
+});
+
 test('if they change the language, no sentence gets lost', async () => {
   const said = speech('Thank you very much.', 1, 'ありがとう ございます');
   const forgetful: Hear = async (part, draft) => {

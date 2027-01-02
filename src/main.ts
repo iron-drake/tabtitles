@@ -2,7 +2,7 @@ import '@fontsource-variable/atkinson-hyperlegible-next';
 import { renderSVG } from 'uqr';
 import './style.css';
 import { LANGUAGES, isPair, type Language, type Pair } from '../shared/languages.ts';
-import type { Caption, OwnCaption, Person } from '../shared/protocol.ts';
+import { nameOfVoice, type Caption, type OwnCaption, type Person } from '../shared/protocol.ts';
 import { Conversation } from './conversation.ts';
 import { Correction } from './correction.ts';
 import { isWrittenIn, languageName, preferredLanguage } from './languages.ts';
@@ -27,6 +27,7 @@ import {
   type Plan,
   type Wish,
 } from './speech/plans.ts';
+import { Speakers } from './speech/speakers.ts';
 import { merge, namesAdded, namesOf, termsIn } from './term-list.ts';
 import { MAX_RECORDED, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
@@ -70,6 +71,12 @@ const captioner = new Captioner({
 /** What the speech model was given for the last captions of this person, and what it was not sure of. Nobody else gets that. */
 const recordings = new Map<string, { sound: Blob; doubts: readonly Span[] }>();
 const player = new Player((playing) => (captioner.paused = playing)); // or this would be captioned as well
+/** Tells apart the people at this microphone. On a phone, there is usually only one. */
+let speakers: Speakers | undefined;
+/** The speech model needs one processor for itself, and so do the page and the translator. */
+const canTellVoices = () => !device.phone && navigator.hardwareConcurrency >= 4;
+/** Who of them has said each caption. */
+const voices = new Map<string, number | undefined>();
 
 /** What someone chose, for this tab and as a suggestion for the next one. Two windows can be two people. */
 const recall = (key: string) => sessionStorage.getItem(key) ?? localStorage.getItem(key);
@@ -376,6 +383,8 @@ function enterRoom(): void {
   terms = [];
   addedByOthers.clear();
   met.clear();
+  speakers = canTellVoices() ? new Speakers() : undefined;
+  if (speakers) speakers.onchange = itWas;
   fill(termsInput, terms);
   termsPanel.open = false;
   void keepScreenOn();
@@ -565,6 +574,8 @@ function closeRoom(): void {
   captioner.stop();
   player.stop();
   recordings.clear();
+  speakers?.close();
+  voices.clear();
   correction.close();
   small.close();
   translator.forget();
@@ -604,6 +615,7 @@ function startCaptions(): void {
     pair,
     wish: wish(),
     microphone: recall('microphone') ?? undefined,
+    speakers,
     terms: () => terms.join('\n'),
     names: () => namesOf([...met]),
     onSound(id, samples, doubts) {
@@ -615,6 +627,7 @@ function startCaptions(): void {
     // The last words may only be ready after leaving. They must not turn up in the next room.
     onCaption(caption) {
       if (here !== client) return;
+      voices.set(caption.id, caption.voice);
       publish(caption);
       translator.add(caption, pair);
     },
@@ -646,9 +659,19 @@ microphoneSelect.onchange = () => {
 navigator.mediaDevices?.addEventListener('devicechange', () => void listMicrophones());
 
 function publish(caption: OwnCaption): void {
-  client?.caption(caption);
+  const voice = voices.get(caption.id) || undefined; // by now, it can be another one than when the translation began
+  client?.caption({ ...caption, voice });
   // Shown right away, without waiting for the server to send it back.
-  if (me) show({ ...caption, speaker: me.id, name: me.name, color: me.color });
+  if (me) show({ ...caption, voice, speaker: me.id, name: nameOfVoice(me.name, voice), color: me.color });
+}
+
+/** With everything that somebody says, the app knows their voice better. So it can still find out who has said something. */
+function itWas(id: string, voice: number): void {
+  voices.set(id, voice);
+  const said = me && conversation.said.find(me.id, id);
+  if (!said?.final) return;
+  const { text, final, lang, translation, at } = said;
+  publish({ id, text, final, lang, translation, at });
 }
 
 function prepareTranslator(): void {

@@ -114,7 +114,10 @@ export class Transcript {
     this.#put(key, caption, old);
     const text = this.#items.get(key)?.querySelector('.text');
     if (!recorded || !caption.final || !text || text.querySelector('button')) return;
-    text.replaceChildren(...withDoubts(caption.text, recorded), playButton(recorded), correctButton(recorded));
+    const tools = document.createElement('span'); // which stay on the same line
+    tools.className = 'tools';
+    tools.append(playButton(recorded), correctButton(recorded));
+    text.replaceChildren(...withDoubts(caption.text, recorded), tools);
     if (focused) text.querySelector<HTMLElement>(`.${focused}`)?.focus(); // it was corrected
     const all = [...this.#list.querySelectorAll('.text:has(button)')];
     if (all.length > MAX_RECORDED) {
@@ -146,7 +149,10 @@ export class Transcript {
   #put(key: string, caption: Caption, old: HTMLLIElement | undefined): void {
     // After an outage the server repeats what it knows, which can be older than what is shown.
     const finished = old && !old.classList.contains('interim');
-    if (finished && (!caption.final || textOf(old.querySelector('.text')!) === caption.text)) return;
+    if (finished && !caption.final) return;
+    const isOther = old && !!caption.text && old.dataset.speaker !== personIn(caption);
+    if (isOther) this.#rename(old, caption);
+    if (finished && textOf(old.querySelector('.text')!) === caption.text) return;
 
     if (!caption.text && caption.final) {
       const next = old?.nextElementSibling;
@@ -172,6 +178,14 @@ export class Transcript {
     this.#empty.hidden = this.#items.size > 0;
     if (this.#following) this.#scrollToEnd();
     else if (!old && this.#items.has(key)) this.#latest.hidden = false;
+  }
+
+  /** It was somebody else at the same microphone. */
+  #rename(item: HTMLLIElement, caption: Caption): void {
+    markPerson(item, caption);
+    item.querySelector('.name')!.textContent = caption.name;
+    this.#markContinued(item);
+    this.#markContinued(item.nextElementSibling);
   }
 
   /** Removes what was still being spoken, but not what only waits for its translation. */
@@ -203,7 +217,7 @@ export class Transcript {
 
 /** Without what is on the buttons after it. */
 const textOf = (element: Element) =>
-  [...element.childNodes].map((node) => (node instanceof HTMLButtonElement ? '' : node.textContent)).join('');
+  [...element.childNodes].map((node) => ((node as Element).className === 'tools' ? '' : node.textContent)).join('');
 
 /** These are only for a mouse or a finger. Everybody else has the button. */
 function withDoubts(text: string, { doubts, correct }: Recorded): (string | HTMLElement)[] {
@@ -255,9 +269,8 @@ function playButton({ play }: Recorded): HTMLButtonElement {
 /** Without a mark, a text that was not translated looks as if the app had taken it for the other language. */
 function render(caption: Caption, untranslated: boolean): HTMLLIElement {
   const item = document.createElement('li');
-  item.dataset.speaker = caption.speaker;
+  markPerson(item, caption);
   item.dir = caption.lang === 'ar' ? 'rtl' : 'ltr'; // the only one of our languages that is written from the right
-  item.style.setProperty('--color', speakerColor(caption.color));
   if (!caption.final) {
     item.className = 'interim';
     item.ariaHidden = 'true';
@@ -308,4 +321,12 @@ function showUnfinished(element: HTMLElement, text: string): void {
   element.replaceChildren(text.slice(0, same), unsure);
 }
 
-export const speakerColor = (index: number) => `var(--speaker-${(index % 8) + 1})`;
+const personIn = ({ speaker, voice }: Caption) => `${speaker} ${voice ?? 0}`;
+function markPerson(item: HTMLElement, caption: Caption): void {
+  item.dataset.speaker = personIn(caption);
+  item.style.setProperty('--color', speakerColor(caption.color, caption.voice));
+}
+
+/** The server gives the first colours to the first people. So others at the same microphone get the last ones. */
+export const speakerColor = (index: number, voice = 0) =>
+  `var(--speaker-${(voice ? 7 - ((index + 2 * (voice - 1)) % 8) : index % 8) + 1})`;

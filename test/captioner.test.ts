@@ -7,6 +7,7 @@ import type { Captioner as Captioner_ } from '../src/speech/captioner.ts';
 import type { Span } from '../src/speech/changes.ts';
 import { SAMPLE_RATE, type Cut, type Pause, type SegmentEvent } from '../src/speech/segmenter.ts';
 import type { AsrRequest, AsrResponse } from '../src/speech/serve.ts';
+import { Speakers } from '../src/speech/speakers.ts';
 
 // Vite turns these into the address of a file.
 registerHooks({
@@ -20,6 +21,8 @@ let asked: { seconds: number; answer(text: string, doubts?: Span[]): Promise<voi
 let reconsidered: { audio: Float32Array; text: string } | undefined;
 let options: AsrResponse;
 let detector: { send(event: SegmentEvent): void; cuts: Cut[] };
+/** What the voice model still has to answer. */
+let heard: (() => void)[] = [];
 
 /** Also while a test has stopped the clock. */
 const { setTimeout: realTimeout } = globalThis;
@@ -33,8 +36,12 @@ class PretendedWorker {
   constructor(_: URL, { name }: { name: string }) {
     if (name === 'voice-detector') queueMicrotask(() => this.onmessage({ data: 'ready' }));
   }
-  postMessage(message: AsrRequest | MessagePort) {
-    if (!('type' in message)) {
+  postMessage(message: AsrRequest | MessagePort | Float32Array) {
+    if (message instanceof Float32Array) {
+      const voice = new Float32Array(192);
+      voice[Math.round(message[message.length >> 1]!)] = 1; // the number of the person is in every sample
+      heard.push(() => this.onmessage({ data: voice as never }));
+    } else if (!('type' in message)) {
       const cuts: Cut[] = [];
       message.onmessage = ({ data }) => data && 'samples' in data && cuts.push(data);
       detector = { cuts, send: (event) => message.postMessage(event) };
@@ -83,7 +90,7 @@ for (const [name, value] of Object.entries({
 const { Captioner } = (await import('../src/speech/captioner.ts')) as { Captioner: typeof Captioner_ };
 
 /** Turns the microphone on. The captions are there in the order in which they appeared, and unfinished ones end with "…". */
-async function listen() {
+async function listen(speakers?: Speakers) {
   const shown = new Map<string, string>();
   const finished = new Set<string>();
   const sounds: number[] = [];
@@ -92,18 +99,19 @@ async function listen() {
   void captioner.start({
     pair: ['en', 'ja'],
     wish: { model: 'tiny', gpu: false },
+    speakers,
     terms: () => '',
     names: () => [],
     onSound(_, audio, doubtful) {
       sounds.push(audio.length / SAMPLE_RATE);
       doubts.push(doubtful);
     },
-    onCaption({ id, text, final }) {
+    onCaption({ id, text, final, voice }) {
       assert.match(id, /^[\w-]{1,40}$/, 'the server refuses any others');
       assert.ok(!finished.has(id), `"${text}" comes after the end of its caption`);
       if (final) finished.add(id);
       if (final && !text) shown.delete(id);
-      else shown.set(id, final ? text : `${text}…`);
+      else shown.set(id, `${voice ? `${voice + 1}: ` : ''}${text}${final ? '' : '…'}`);
     },
   });
   await settle();
@@ -168,6 +176,45 @@ test('words that may be wrong are known when the caption is finished, and the mo
   await send(start(2), end(2, 3));
   await answer([3, 'And now a new one.']);
   console.warn = warn;
+});
+
+test('somebody else at the same microphone gets their own captions', async () => {
+  heard = [];
+  const speakers = new Speakers();
+  const { send, captions } = await listen(speakers);
+  const say = (...parts: [who: number, seconds: number][]) => {
+    const sound = new Float32Array(parts.reduce((sum, [, seconds]) => sum + seconds, 0) * SAMPLE_RATE);
+    let at = 0;
+    for (const [who, seconds] of parts) sound.fill(who, at, (at += seconds * SAMPLE_RATE));
+    for (let i = 0; i < sound.length; i += 101) sound[i]! += Math.random() / 1000;
+    return sound;
+  };
+  const voices = async () => {
+    for (const answer of heard.splice(0)) answer();
+    await settle();
+  };
+  for (const [i, who] of [1, 1, 2, 2].entries()) {
+    await send(start(i + 1), { ...end(i + 1, 1), audio: say([who, 3 + i]) } as SegmentEvent);
+    await answer([3 + i, `Sentence ${i + 1}.`]);
+    await voices();
+  }
+  assert.equal(speakers.who(say([1, 1]), []), 1, 'now there are two');
+
+  // One of them asks, and the other one answers after a short pause.
+  const sound = say([1, 2], [2, 3]);
+  const asking: SegmentEvent = { type: 'snapshot', utterance: 5, audio: sound, pauses: [pause(2, 0.3)], paused: true };
+  await send(start(5), asking);
+  await answer([5, 'Shall we go? Yes, that is a good idea.']);
+  assert.equal(captions().at(-1), '2: Shall we go? Yes, that is a good idea.…', 'nobody knows better yet');
+  await voices();
+  await answer([2, 'Shall we go?'], [3, 'Yes, that is a good idea.']);
+  assert.deepEqual(captions().slice(-2), ['Shall we go?', '2: Yes, that is a good idea.…']);
+  assert.deepEqual(detector.cuts.map(({ utterance, samples }) => [utterance, samples / SAMPLE_RATE]), [[5, 2]]);
+  // The detector cuts it there as well, and then everything is known already.
+  await send({ ...end(5, 2), audio: sound.slice(0, 2 * SAMPLE_RATE) } as SegmentEvent, start(6));
+  await send({ ...end(6, 3), audio: sound.slice(2 * SAMPLE_RATE) } as SegmentEvent);
+  if (asked) await answer([3, 'Yes, that is a good idea.']);
+  assert.deepEqual(captions().slice(-2), ['Shall we go?', '2: Yes, that is a good idea.']);
 });
 
 test('a finished sentence and the next one become two captions', async () => {

@@ -10,6 +10,8 @@ export interface DecodeJob {
   final: boolean;
   /** Speech has paused, so this is probably the whole utterance. */
   paused?: boolean;
+  /** After so many samples, somebody else has gone on. */
+  cut?: number;
   /** How much audio was transcribed for it, if not just its own once. */
   decoded?: number;
 }
@@ -151,4 +153,5 @@ export class DecodeQueue<Job extends DecodeJob, Result> {
 
 /** While somebody is still talking, a model may write with less effort. */
 const isThorough = ({ final, paused }: DecodeJob) => final || !!paused;
-const sameAudio = (a: DecodeJob, b: DecodeJob) => a.utterance === b.utterance && a.audio.length === b.audio.length;
+const sameAudio = (a: DecodeJob, b: DecodeJob) =>
+  a.utterance === b.utterance && a.audio.length === b.audio.length && a.cut === b.cut;

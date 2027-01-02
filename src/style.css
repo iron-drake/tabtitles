@@ -472,6 +472,9 @@ summary {
   color: var(--muted);
 }
 /* Plays what the speech model was given, or corrects what it has made of it. */
+.tools {
+  white-space: nowrap;
+}
 .text button {
   min-height: 0;
   margin-inline-start: 0.5rem;
