@@ -1,7 +1,7 @@
 // The names and terms to expect in a room, as people type them: one per line. Several can edit the same list at once.
 
 import type { Language } from '../shared/languages.ts';
-import { LIMITS, NOBODY, clean } from '../shared/protocol.ts';
+import { LIMITS, NOBODY, clean, isSound } from '../shared/protocol.ts';
 
 /**
  * Names consist of letters and digits in any script, and of a few other signs, as in "C++", "AT&T", "Node.js" or
@@ -40,7 +40,7 @@ function namesIn(text: string): string[] {
  * they are easily something else. With somebody called Ai, every "AI" would become "Ai", and with まい, 落ちない became 落ちまい.
  */
 export function namesOf(people: readonly string[]): string[] {
-  const names = people.flatMap((person) => termsIn(person)).flatMap((typed) => {
+  const names = people.filter((person) => !isSound(person)).flatMap((person) => termsIn(person)).flatMap((typed) => {
     // "alex" was typed in a hurry, and "TANAKA Taro" is how some countries show which one is the surname.
     const isSmall = !/\p{Lu}/u.test(typed);
     const name = typed.replace(/[\p{L}\p{M}]+/gu, (word) =>

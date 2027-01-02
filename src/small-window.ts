@@ -56,7 +56,7 @@ export class SmallWindow {
     await Promise.all([...document.querySelectorAll('link[rel=stylesheet], style')].map((sheet) => copyInto(page.head, sheet)));
     page.body.append(document.querySelector<HTMLTemplateElement>('#small-window')!.content.cloneNode(true));
     const find = (selector: string) => page.querySelector<HTMLElement>(selector)!;
-    for (const id of ['connection', 'mic', 'status-text']) mirror(document.getElementById(id)!, find(`[data-copy-of=${id}]`), closed.signal);
+    for (const id of ['connection', 'mic', 'status-text', 'sound-status']) mirror(document.getElementById(id)!, find(`[data-copy-of=${id}]`), closed.signal);
     this.#transcript = new Transcript(find('.pane'));
     this.refresh();
     find('.language').onclick = () => {

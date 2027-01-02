@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SAMPLE_RATE, type Pause } from '../src/speech/segmenter.ts';
-import { Speakers } from '../src/speech/speakers.ts';
+import { Speakers, VoiceModel } from '../src/speech/speakers.ts';
 
 /** What the model still has to answer. */
 let asked: { seconds: number; answer(): void }[] = [];
@@ -47,7 +47,7 @@ function say(speakers: Speakers, ...parts: [who: number, seconds: number][]) {
 }
 
 test('the second voice gets a number, also for what it has said before', () => {
-  const speakers = new Speakers();
+  const speakers = new Speakers(new VoiceModel());
   const changes: [string, number][] = [];
   speakers.onchange = (...change) => changes.push(change);
   const who = (id: string, ...parts: [number, number][]) => {
@@ -64,7 +64,7 @@ test('the second voice gets a number, also for what it has said before', () => {
 });
 
 test('each piece is only heard once while an utterance grows, and a long one not to its end', () => {
-  const speakers = new Speakers();
+  const speakers = new Speakers(new VoiceModel());
   const { audio, pauses } = utterance([1, 3], [1, 9]);
   speakers.listen(audio.subarray(0, 1.5 * SAMPLE_RATE), [], false);
   assert.deepEqual(asked, [], 'it can be anybody');
@@ -79,7 +79,7 @@ test('each piece is only heard once while an utterance grows, and a long one not
 });
 
 test('it shows early who is talking now', () => {
-  const speakers = new Speakers();
+  const speakers = new Speakers(new VoiceModel());
   for (const who of [1, 1, 2, 2, 1]) say(speakers, [who, 4]);
   const { audio } = utterance([2, 9]);
   const now = () => speakers.who(audio.subarray(0, 3 * SAMPLE_RATE), []);
@@ -90,7 +90,7 @@ test('it shows early who is talking now', () => {
 });
 
 test('somebody else can go on after a pause', () => {
-  const speakers = new Speakers();
+  const speakers = new Speakers(new VoiceModel());
   for (const who of [1, 1, 2, 2]) say(speakers, [who, 4]);
   const change = (...parts: [number, number][]) => {
     const { audio, pauses } = say(speakers, ...parts);
@@ -105,7 +105,7 @@ test('somebody else can go on after a pause', () => {
 });
 
 test('without the model, everything is said by one person', () => {
-  const speakers = new Speakers();
+  const speakers = new Speakers(new VoiceModel());
   say(speakers, [1, 3]);
   const { audio } = utterance([2, 3]);
   speakers.listen(audio, [], true);
@@ -114,4 +114,17 @@ test('without the model, everything is said by one person', () => {
   asked = [];
   speakers.listen(utterance([2, 3]).audio, [], true);
   assert.deepEqual(asked, [], 'it does not try again');
+});
+
+test('the people at the microphone and those in a tab are not the same, although one model hears them all', () => {
+  const model = new VoiceModel();
+  const here = new Speakers(model);
+  const there = new Speakers(model);
+  const sounds = [1, 1, 2, 2].map((who) => utterance([who, 4]));
+  for (const { audio, pauses } of sounds) here.listen(audio, pauses, true);
+  const [other] = [utterance([2, 4])];
+  there.listen(other.audio, other.pauses, true);
+  answerAll();
+  assert.deepEqual(sounds.map(({ audio, pauses }) => here.who(audio, pauses)), [0, 0, 1, 1]);
+  assert.equal(there.who(other.audio, other.pauses), 0, 'the first person in the tab');
 });

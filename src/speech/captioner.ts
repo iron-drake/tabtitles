@@ -1,31 +1,24 @@
-// Microphone in, captions out. Owns the audio graph, the voice detector and the speech model,
-// and switches to another model when the current one cannot run on this device.
+// Sound in, captions out. There is one for the microphone, and one for what another tab or an app plays. Each has its own
+// audio graph, and they share the voice detector and the speech model.
 
 import type { Language, Pair } from '../../shared/languages.ts';
-import { Unreachable, loadFile } from '../steady-fetch.ts';
+import { loadFile } from '../steady-fetch.ts';
 import captureWorklet from './capture.worklet.ts?worker&url';
-import type { Change, Span } from './changes.ts';
+import type { Span } from './changes.ts';
 import { DecodeQueue, type DecodeJob } from './decode-queue.ts';
-import {
-  describeSlowness,
-  onDevice,
-  plansFor,
-  rememberSpeed,
-  thisDevice,
-  type Plan,
-  type Wish,
-} from './plans.ts';
-import { Recognizer, type LoadingNews } from './recognizer.ts';
+import type { Detector, Line } from './detector.ts';
+import { sentence, type LoadingModel, type Models, type Need } from './models.ts';
+import type { Plan, Wish } from './plans.ts';
+import type { Recognizer } from './recognizer.ts';
 import { SAMPLE_RATE, duration, type Cut, type Pause, type SegmentEvent } from './segmenter.ts';
 import { Sentences, type Hear, type Reading } from './sentences.ts';
-import type { Doubt, Transcript } from './serve.ts';
+import type { Transcript } from './serve.ts';
 import type { Speakers } from './speakers.ts';
 import { isTelephone } from './telephone.ts';
-import type { DetectorNews } from './vad.worker.ts';
 
 export type Status =
   | { state: 'off'; problem?: string }
-  | ({ state: 'starting'; step: 'microphone' | 'model'; plan?: Plan } & LoadingNews)
+  | ({ state: 'starting'; step: 'microphone' | 'model' } & Partial<LoadingModel>)
   | {
       state: 'on';
       plan: Plan;
@@ -46,7 +39,7 @@ export type Status =
 
 export interface CaptionerEvents {
   status(status: Status): void;
-  /** Microphone loudness from 0 to 1, about 30 times a second. */
+  /** Loudness from 0 to 1, about 30 times a second. */
   level(level: number): void;
 }
 
@@ -73,10 +66,16 @@ export interface StartOptions {
   onSound(id: string, samples: Float32Array, doubts: readonly Span[]): void;
   /** The `deviceId` of the one to use, if it is there. */
   microphone?: string;
+  /** What to listen to instead of a microphone. */
+  stream?: MediaStream;
+  /** What to tell people if the sound ends by itself. */
+  ended: string;
+  /** What the ids of its captions begin with. */
+  prefix?: string;
 }
 
-/** From turning the microphone on until turning it off. */
-interface Session extends StartOptions {
+/** From turning it on until turning it off. */
+interface Session extends StartOptions, Need, Line {
   id: string;
   abort: AbortController;
   recognizer: Promise<Recognizer>;
@@ -107,16 +106,12 @@ interface Part {
 
 type Job = DecodeJob & { session: Session; pauses: readonly Pause[]; at: number };
 
-/** Needing longer than this for a 3 s clip is too slow for live captions. */
-const TOO_SLOW_MS = 2000;
-/** Needing longer than this for it is too slow to hear long sentences again and again. */
+/** Needing longer than this for a 3 s clip is too slow to hear long sentences again and again. */
 const SLOW_MS = 750;
 /** Not one sound for this long, not even noise, means that the microphone is muted or broken. */
 const SILENT_MS = 5000;
 /** Some microphones need a moment, for example those of Bluetooth headphones. */
 const NO_NOISE_MS = 2000;
-/** If nothing has been heard of the voice detector for this long, it does not come any more. */
-const DETECTOR_MS = 60_000;
 /** Speech of this length always gives some text, unless it is in a language the model does not expect. */
 const UNCLEAR_SAMPLES = 3 * SAMPLE_RATE;
 /** Shorter ones can consist of vowels only, which hardly have any high tones. */
@@ -126,7 +121,15 @@ const JOINED_SAMPLES = 25 * SAMPLE_RATE;
 /** So many utterances waiting for their text means that the device is too slow. */
 const BEHIND = 3;
 
+/** What several of them have in common. */
+export interface Shared {
+  models: Models;
+  detector: Detector;
+}
+
 export class Captioner {
+  #models: Models;
+  #detector: Detector;
   #events: CaptionerEvents;
   #session: Session | null = null;
   /** The model in use while listening; null while off or getting ready. */
@@ -137,7 +140,6 @@ export class Captioner {
   /** So many sentences in a row had telephone quality. */
   #telephone = 0;
 
-  #detector: { worker: Worker; ready: Promise<void> } | null = null;
   #queue: DecodeQueue<Job, Reading> = new DecodeQueue(
     (job) => this.#decode(job),
     (job, reading) => this.#written(job, reading),
@@ -147,31 +149,19 @@ export class Captioner {
       this.#queue.backlog >= BEHIND, // or two sentences in different languages would become one
   );
 
-  /** Stays, so that turning the microphone on again is instant. But only one, because phones have little memory. */
-  #loaded: Recognizer | null = null;
-  #loading: Recognizer | null = null;
-  #crashedOnce = new Set<Plan>();
-  /** Too slow here, does not work at all, or crashed twice, in words for people who wonder why it is not used. */
-  #avoid = new Map<Plan, string>();
-  /** Those that could not be downloaded this time. */
-  #missing = new Map<Plan, string>();
-  /** It was in use until something happened to it, for example to the GPU. */
-  #stopped: Plan | undefined;
-  /** Those of the models that would have been better than the one in use. */
-  #problem = '';
   #microphone = '';
   #paused = false;
 
-  constructor(events: CaptionerEvents) {
+  constructor({ models, detector }: Shared, events: CaptionerEvents) {
+    this.#models = models;
+    this.#detector = detector;
     this.#events = events;
   }
 
   /** Call from a click: browsers only allow audio to start that way. */
   async start(options: StartOptions): Promise<void> {
     this.#endSession(); // without cancelling a download, because the next session may need the same model
-    for (const plan of this.#avoid.keys()) if (plan.model === options.wish.model) this.#avoid.delete(plan); // picked on purpose
-    this.#missing.clear();
-    this.#stopped = undefined;
+    this.#models.forgive(options.wish);
     const abort = new AbortController();
     const { signal } = abort;
     const openContext = () => {
@@ -182,31 +172,44 @@ export class Captioner {
     // On a Mac with an audio interface, Firefox never starts one that is older than the microphone. Others want the click.
     const early = isFirefox ? undefined : openContext();
     const recognizer = new Promise<never>(() => {});
-    const id = Date.now().toString(36);
-    const session: Session = { ...options, id, abort, recognizer, open: new Map(), count: 0 };
+    const session: Session = {
+      ...options,
+      id: (options.prefix ?? '') + Date.now().toString(36),
+      abort,
+      signal,
+      recognizer,
+      open: new Map(),
+      count: 0,
+      loading: (news) => {
+        if (session === this.#session && !this.#active) this.#events.status({ state: 'starting', step: 'model', ...news });
+      },
+      heard: (event) => this.#heard(session, event),
+      broken: (problem) => this.#fail(session, problem),
+    };
     this.#session = session;
     if (options.speakers) options.speakers.onheard = () => this.#lookForOthers(session);
     try {
-      this.#events.status({ state: 'starting', step: 'microphone' });
-      let microphone = await openMicrophone(options.microphone);
-      if (early && isMacSafari && !signal.aborted && (await isSilent(microphone, early))) {
-        stopTracks(microphone);
-        microphone = await openUntouched(options.microphone);
+      this.#events.status({ state: 'starting', step: options.stream ? 'model' : 'microphone' });
+      let stream = options.stream ?? (await openMicrophone(options.microphone));
+      if (early && isMacSafari && !signal.aborted && (await isSilent(stream, early))) {
+        stopTracks(stream);
+        stream = await openUntouched(options.microphone);
       }
-      if (signal.aborted) return stopTracks(microphone);
-      signal.addEventListener('abort', () => stopTracks(microphone));
-      const track = microphone.getAudioTracks()[0]!;
-      track.onended = () => this.#fail(session, 'The microphone was disconnected.');
+      if (signal.aborted) return stopTracks(stream);
+      signal.addEventListener('abort', () => stopTracks(stream));
+      const track = stream.getAudioTracks()[0]!;
+      track.onended = () => this.#fail(session, options.ended);
       this.#microphone = track.getSettings().deviceId ?? '';
       const context = early ?? openContext();
       if (!early) void context.resume();
 
-      session.recognizer = this.#bestModel(session);
-      session.detector = this.#openDetector(session);
+      session.recognizer = this.#models.find(session);
+      const { port, ready } = this.#detector.open(session);
+      session.detector = port;
       const capture = loadFile(captureWorklet).then(() => context.audioWorklet.addModule(captureWorklet));
-      const [model] = await Promise.all([session.recognizer, this.#detector!.ready, capture]);
+      const [model] = await Promise.all([session.recognizer, ready, capture]);
       if (signal.aborted) return;
-      this.#connect(session, context, microphone);
+      this.#connect(session, context, stream);
       this.#active = model;
       this.#reportOn();
     } catch (error) {
@@ -221,23 +224,10 @@ export class Captioner {
     this.#reportOn();
   }
 
-  /** What else somebody could have said in a part of a caption. Nothing if there is no model at the moment that can tell. */
-  async reconsider(samples: Float32Array, pair: Pair, doubt: Doubt): Promise<Change[]> {
-    const recognizer = this.#loaded;
-    try {
-      return (await recognizer?.reconsider(samples, pair, doubt)) ?? [];
-    } catch (error) {
-      console.warn(`${recognizer!.plan.name} stopped working.`, error);
-      this.#discard(recognizer!);
-      return [];
-    }
-  }
-
   /** Words already spoken are still transcribed. */
   stop(): void {
-    this.#loading?.close();
-    this.#loading = null;
     this.#endSession();
+    this.#models.stopLoading();
   }
 
   #endSession(): void {
@@ -257,38 +247,7 @@ export class Captioner {
     this.#events.status({ state: 'off', problem });
   }
 
-  #loadDetector(): { worker: Worker; ready: Promise<void> } {
-    const worker = new Worker(new URL('./vad.worker.ts', import.meta.url), { type: 'module', name: 'voice-detector' });
-    const broken = (reason: string) => {
-      clearTimeout(timer);
-      worker.terminate();
-      if (this.#detector?.worker !== worker) return;
-      this.#detector = null; // so that the next attempt starts with a new one
-      if (this.#session) this.#fail(this.#session, `The voice detector does not work: ${reason}`);
-    };
-    const patience = () => setTimeout(() => broken('it could not be loaded. Is your internet connection slow?'), DETECTOR_MS);
-    let timer = patience();
-    worker.onerror = ({ message }) => broken(message || 'it could not be loaded');
-    const ready = new Promise<void>((resolve) => {
-      worker.onmessage = ({ data }: MessageEvent<DetectorNews>) => {
-        clearTimeout(timer);
-        if (data === 'ready') resolve();
-        else timer = patience();
-      };
-    });
-    return { worker, ready };
-  }
-
-  #openDetector(session: Session): MessagePort {
-    this.#detector ??= this.#loadDetector();
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = ({ data }: MessageEvent<SegmentEvent>) => this.#heard(session, data);
-    this.#detector.worker.postMessage(port2, [port2]);
-    session.abort.signal.addEventListener('abort', () => port1.postMessage(null)); // end of audio
-    return port1;
-  }
-
-  #connect(session: Session, context: AudioContext, microphone: MediaStream): void {
+  #connect(session: Session, context: AudioContext, stream: MediaStream): void {
     const { signal } = session.abort;
     // No output: iPhones keep a page listening in the background only if it cannot play anything.
     const capture = new AudioWorkletNode(context, 'capture', {
@@ -304,7 +263,7 @@ export class Captioner {
       this.#events.level(Math.min(1, loudness * 8));
       if (!this.#paused) session.detector!.postMessage(frame, [frame.buffer]);
     };
-    context.createMediaStreamSource(microphone).connect(capture);
+    context.createMediaStreamSource(stream).connect(capture);
 
     // Phones pause audio during calls and while the browser is in the background.
     const resume = () => void context.resume().catch(() => {});
@@ -433,10 +392,10 @@ export class Captioner {
         return reading;
       } catch (error) {
         console.warn(`${recognizer.plan.name} stopped working.`, error);
-        this.#discard(recognizer);
+        this.#models.discard(recognizer);
         if (session !== this.#session) return null;
         this.#active = null;
-        session.recognizer = this.#bestModel(session);
+        session.recognizer = this.#models.find(session);
         session.recognizer.then(
           (replacement) => {
             if (session !== this.#session) return;
@@ -448,82 +407,6 @@ export class Captioner {
       }
     }
     return null;
-  }
-
-  #discard(recognizer: Recognizer): void {
-    recognizer.close();
-    const { plan } = recognizer;
-    if (this.#loaded !== recognizer) return;
-    this.#loaded = null;
-    this.#stopped = plan;
-    // Anything can go wrong once, such as a laptop waking from sleep.
-    if (this.#crashedOnce.has(plan)) this.#avoid.set(plan, `${onDevice(plan)} stopped working twice.`);
-    this.#crashedOnce.add(plan);
-  }
-
-  /** The first model in the list that works here at a usable speed. */
-  async #bestModel({ pair, wish, abort: { signal } }: Session): Promise<Recognizer> {
-    const plans = plansFor(pair, wish, await thisDevice());
-    const last = plans.at(-1)!;
-    const lastPicked = plans.findLast((plan) => plan.model === wish.model);
-    let problem: unknown;
-    const use = (recognizer: Recognizer) => {
-      const better = plans.slice(0, plans.indexOf(recognizer.plan));
-      const reasons = better.flatMap((plan) => this.#avoid.get(plan) ?? this.#missing.get(plan) ?? []);
-      const stopped = this.#stopped && this.#stopped !== recognizer.plan ? [`${onDevice(this.#stopped)} stopped working.`] : [];
-      this.#problem = (reasons.length ? reasons : stopped).join(' ');
-      return recognizer;
-    };
-    let megabytes = Infinity;
-    // The last one gets a second chance. In rare cases a browser locks up while starting a model.
-    for (const plan of [...plans, last]) {
-      if (this.#avoid.has(plan) && plan !== last) continue;
-      if (plan.megabytes >= megabytes) continue; // than one that this connection was too weak for
-      try {
-        const recognizer = this.#loaded?.plan === plan ? this.#loaded : await this.#load(plan, signal);
-        signal.throwIfAborted(); // then it is up to the next session what to do with this model
-        // Someone who picked a slow model on purpose gets it, if there is no faster way to run it.
-        const enough = recognizer.milliseconds < TOO_SLOW_MS;
-        rememberSpeed(plan.id, recognizer.milliseconds, enough);
-        if (enough || plan === lastPicked || plan === last) return use(recognizer);
-        this.#avoid.set(plan, describeSlowness(plan, recognizer.milliseconds));
-        console.info(this.#avoid.get(plan));
-        this.#loaded = null;
-        recognizer.close();
-      } catch (error) {
-        if (signal.aborted) throw error;
-        console.warn(`${plan.name} could not be started.`, error);
-        const why = `${onDevice(plan)} could not be started: ${sentence((error as Error).message)}`;
-        if (error instanceof Unreachable) this.#missing.set(plan, why);
-        else this.#avoid.set(plan, why);
-        if (error instanceof Unreachable) megabytes = plan.megabytes;
-        problem = error;
-      }
-    }
-    this.#avoid.clear(); // nothing works, so it is probably the network: next time, try them all again
-    throw problem;
-  }
-
-  async #load(plan: Plan, signal: AbortSignal): Promise<Recognizer> {
-    signal.throwIfAborted(); // before reporting anything
-    const report = (news: LoadingNews = {}) => {
-      if (!this.#active) this.#events.status({ state: 'starting', step: 'model', plan, ...news });
-    };
-    report();
-    this.#loaded?.close();
-    this.#loaded = null;
-    if (this.#loading?.plan !== plan) {
-      this.#loading?.close();
-      this.#loading = new Recognizer(plan, report);
-    }
-    const recognizer = this.#loading;
-    try {
-      await recognizer.ready;
-      this.#loaded = recognizer;
-      return recognizer;
-    } finally {
-      if (this.#loading === recognizer) this.#loading = null;
-    }
   }
 
   #reportOn(): void {
@@ -539,7 +422,7 @@ export class Captioner {
       unclear: this.#unclear,
       telephone: this.#telephone > 1,
       paused: this.#paused,
-      problem: this.#problem,
+      problem: this.#models.problem,
       microphone: this.#microphone,
     });
   }
@@ -610,5 +493,3 @@ function explain(error: unknown): string {
       return `Captioning could not start: ${sentence(message)}`;
   }
 }
-
-const sentence = (text: string) => text.replace(/\.?$/, '.');

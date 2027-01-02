@@ -72,18 +72,37 @@ room keeps its languages. If you want others, create a new one.
 
 ## During a video call
 
-Open a room next to the call, and send the others the invite link. "Small window" puts the captions into a window of
-their own that stays on top of the call. It shows one language, with a button for the other one, and the button for the
-microphone. The larger you make it, the larger are the letters. Chrome and Edge can do that on computers, and Firefox
-since version 151. Safari cannot.
+There are two ways. If the others open your invite link, each browser writes down what its own person says, so the names
+are right and everyone can read along. Or Tabtitles [listens to the call](#listening-to-a-tab-or-an-app), and the others
+need not do anything.
+
+"Small window" puts the captions into a window of their own that stays on top of the call. It shows one language, with a
+button for the other one, and the button for the microphone. The larger you make it, the larger are the letters. Chrome
+and Edge can do that on computers, and Firefox since version 151. Safari cannot.
 
 - **Muting yourself in the call does not mute Tabtitles.** It listens on its own, and the others can still read what you
   say. So turn off the microphone here as well.
 - **Several people can share a laptop.** The app tells their voices apart. The first one has the name that was typed, and
   the others are called "Ben 2", "Ben 3" and so on. See [one microphone for several people](#one-microphone-for-several-people).
 - **Wear headphones** if you can. Without them, your microphone hears the others, too, and may caption them a second time
-  under your name. Browsers remove some of that, but at least Chrome only what its own tabs play, and not a call in
-  another app.
+  under your name. Browsers remove most of that, but not always what other apps play.
+
+### Listening to a tab or an app
+
+In Chrome and Edge on computers, the button "Listen to a tab or app" writes captions of what another tab plays, such as a
+video call or a film. The browser asks which one. In the room, it is somebody of its own, for example "Ben's tab", and
+everyone sees its captions in both languages. If the app hears several voices there, the next ones are "Ben's tab 2",
+"Ben's tab 3" and so on.
+
+- **The microphone** can be on at the same time, or off. Both use the same speech model, so this takes no more memory.
+- **If the others are in the room as well,** leave it off, or everything that they say is there twice.
+- **Calls in an app,** such as Zoom or Teams: choose the window of the app instead of a tab. Whether that comes with its
+  sound depends on the system: on Windows, and on Macs with macOS 14.2 or newer and version 150 or newer of the browser,
+  it should. (That is what Chromium's source says. Only tabs, and the sound of a whole computer with Linux, have been
+  tested so far.) If there is no switch for the audio in the dialog, only tabs have sound.
+- **Firefox and Safari** cannot pass on the sound of other tabs, so they do not have the button. Phones do not, either.
+- **The sound stays in your browser,** like that of the microphone. The browser only offers it together with a picture,
+  which Tabtitles switches off at once.
 
 ## If the captions are bad
 
@@ -153,7 +172,8 @@ microphone → voice detector → speech model → text ── encrypted ──�
              (WebAssembly)    (WebGPU and/or WebAssembly)
 ```
 
-1. An audio worklet cuts the microphone signal into 32 ms frames.
+1. An audio worklet cuts the microphone signal into 32 ms frames. What [a tab](#listening-to-a-tab-or-an-app) plays takes
+   the same way next to it, with a worklet of its own, and the same models.
 2. Silero VAD decides which frames are speech. Only speech is transcribed, because speech models invent text when they
    are given silence.
 3. While someone talks, the model transcribes what they have said so far, up to twice a second. A pause does not end a
