@@ -3,6 +3,7 @@
 
 import type { Language } from '../../shared/languages.ts';
 import type { TranslationRequest, TranslationResponse } from './firefox.worker.ts';
+import { withPhrases } from './phrases.ts';
 
 export type Translate = (text: string) => Promise<string>;
 
@@ -30,9 +31,9 @@ export async function openTranslator(from: Language, to: Language, tell: (waitin
   const builtIn = await openBuiltIn({ sourceLanguage: from, targetLanguage: to }, tell).catch((error) => {
     console.warn("The browser's own translator does not work.", error);
   });
-  if (builtIn) return builtIn;
+  if (builtIn) return withPhrases(from, to, builtIn);
   await ask({ from, to }, tell);
-  return (text) => ask({ from, to, text });
+  return withPhrases(from, to, (text) => ask({ from, to, text }));
 }
 
 async function openBuiltIn(languages: FromTo, tell: (waiting: Waiting) => void): Promise<Translate | undefined> {
