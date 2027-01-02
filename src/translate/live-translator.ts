@@ -33,6 +33,8 @@ export class LiveTranslator {
   #directions = new Map<string, Direction>();
   /** The newest text of the captions that are still growing or being translated. */
   #newest = new Map<string, OwnCaption>();
+  /** Captions of which a version is being translated right now. */
+  #busy = new Set<string>();
 
   constructor(open: Open, publish: (caption: OwnCaption) => void, messageChanged: () => void, againMs = AGAIN_MS) {
     this.#open = open;
@@ -46,8 +48,8 @@ export class LiveTranslator {
     for (const language of pair) this.#direction(language, pair, 0);
   }
 
-  /** What to tell people while these languages are not translated yet. */
-  message(pair: Pair): string {
+  /** What to tell people while these languages are not translated yet. `megabytes` if it is one download for both. */
+  message(pair: Pair, megabytes?: number): string {
     const waiting = pair.flatMap((language) => {
       const direction = this.#directions.get(keyFor(language, pair));
       return direction && direction.waiting !== undefined ? [{ language, ...direction }] : [];
@@ -59,7 +61,8 @@ export class LiveTranslator {
     if (click) return `Click or press a key to also translate from ${languageName(click.language)}.`;
     if (waiting.some((direction) => direction.waiting === 'trouble')) return 'The connection broke off. Trying again to load the translator…';
     const loaded = waiting.reduce((sum, direction) => sum + Number(direction.waiting), 0);
-    return loaded ? `Loading the translator: ${loaded} of about ${waiting.length * translatorSize(pair)} MB` : 'Loading the translator…';
+    const total = megabytes ?? waiting.length * translatorSize(pair);
+    return loaded ? `Loading the translator: ${Math.min(loaded, total)} of about ${total} MB` : 'Loading the translator…';
   }
 
   /** Call with every new version of a caption. Its translations are published with the newest text. */
@@ -75,27 +78,38 @@ export class LiveTranslator {
     for (const direction of this.#directions.values()) direction.late = [];
   }
 
-  /** Words that come later can change the whole sentence, so every version is translated from the start. */
+  /** The translators are opened anew the next time, because there are others now. */
+  startOver(): void {
+    this.forget();
+    this.#directions.clear();
+  }
+
+  /**
+   * Words that come later can change the whole sentence, so every version is translated from the start. While a slow
+   * translator is busy with one of them, only the newest waits for it.
+   */
   async #translate(caption: OwnCaption, pair: Pair): Promise<void> {
     const from = caption.lang as Language;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= 2 && this.#newest.get(caption.id) === caption; attempt++) {
       const direction = this.#direction(from, pair);
       const translate = await direction.ready.catch(() => undefined); // has been reported already
-      if (this.#newest.get(caption.id) !== caption) return; // they have said more in the meantime
+      if (this.#newest.get(caption.id) !== caption || this.#busy.has(caption.id)) return;
       if (!translate) {
         if (caption.final) this.#directions.get(keyFor(from, pair))!.late.push(caption);
         return;
       }
-      try {
-        const translation = await translate(caption.text);
-        const now = this.#newest.get(caption.id);
-        if (now?.lang === caption.lang && (now === caption || !now.final)) this.#publish({ ...now, translation });
-        break;
-      } catch (error) {
+      this.#busy.add(caption.id);
+      const translation = await translate(caption.text).catch((error) => {
         // Chrome restarts its translator when another website installs a language. The old one is dead then.
         console.warn('A caption could not be translated.', error);
         if (this.#directions.get(keyFor(from, pair)) === direction) this.#directions.delete(keyFor(from, pair));
-      }
+      });
+      this.#busy.delete(caption.id);
+      const now = this.#newest.get(caption.id);
+      const isGood = translation !== undefined && now?.lang === caption.lang && (now === caption || !now.final);
+      if (isGood) this.#publish({ ...now, translation });
+      if (now && now !== caption) return this.add(now, pair);
+      if (translation !== undefined) break;
     }
     if (caption.final && this.#newest.get(caption.id) === caption) this.#newest.delete(caption.id);
   }

@@ -16,11 +16,14 @@
 //   node tools/merge-steps.ts decoder_model_merged_q4.onnx src/speech/cohere/large-decoder-gpu.onnx
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { FLOAT, GRAPH, NOTE, RESULT, STEP, WEIGHT, block, constant, fields, integer, one, readStep, step, texts, type Field, type Step } from './onnx.ts';
+import {
+  FLOAT, GRAPH, NOTE, RESULT, STEP, WEIGHT,
+  block, bytesOf, constant, fields, integer, join, numbersIn, one, readStep, step, texts, type Field, type Step,
+} from '../src/onnx.ts';
 import { with32Bits } from './with-32-bits.ts';
 
 const [input, output, processor] = process.argv.slice(2) as [string, string, string?];
-const model = fields(readFileSync(input));
+const model = fields(Uint8Array.from(readFileSync(input)));
 const graph = model.find((field) => field.no === GRAPH)!;
 const parts = fields(input.includes('f16') ? with32Bits(graph.body, processor === 'cpu') : graph.body);
 const steps = parts.filter((part) => part.no === STEP).map((part) => readStep(part.raw));
@@ -53,21 +56,24 @@ function valueOf(name: string): number | undefined {
   if (made?.op !== 'Constant') return undefined;
   const tensor = one(made.attributes[0]!.body, 5)!.body;
   const { body } = one(tensor, 9)!;
-  return one(tensor, 2)!.value === FLOAT ? body.readFloatLE() : Number(body.readBigInt64LE());
+  const numbers = numbersIn(body);
+  return one(tensor, 2)!.value === FLOAT ? numbers.getFloat32(0, true) : Number(numbers.getBigInt64(0, true));
 }
 
 const other = ({ inputs }: Step, name: string) => inputs.find((input) => input !== name)!;
 
 const epsilon = (value: number) => {
-  const float = Buffer.alloc(5, 2 * 8 + 5);
-  float.writeFloatLE(value, 1);
-  return block(5, Buffer.concat([block(1, 'epsilon'), float, integer(20, 1)]));
+  const float = bytesOf(5, (view) => {
+    view.setUint8(0, 2 * 8 + 5);
+    view.setFloat32(1, value, true);
+  });
+  return block(5, join([block(1, 'epsilon'), float, integer(20, 1)]));
 };
 
 /** New steps, by the last one of those that they replace. */
-const merged = new Map<Step, { raw: Buffer; inputs: string[] }>();
+const merged = new Map<Step, { raw: Uint8Array<ArrayBuffer>; inputs: string[] }>();
 /** The axis is the last one, and stash_type 1 means computing with 32 bits. Both are the defaults. */
-function merge(op: string, domain: string, inputs: string[], last: Step, attributes: Buffer[]): void {
+function merge(op: string, domain: string, inputs: string[], last: Step, attributes: Uint8Array<ArrayBuffer>[]): void {
   merged.set(last, { inputs, raw: step(op, inputs, last.outputs[0]!, attributes, last.name, domain) });
 }
 
@@ -105,7 +111,7 @@ for (const comparison of steps.filter(({ op }) => op === 'Equal')) {
   if (!product) continue;
   const [result, zero] = [product.outputs[0]!, `${product.outputs[0]}/0`];
   const inputs = [comparison.outputs[0]!, other(product, cast!.outputs[0]!)];
-  merged.set(product, { inputs, raw: Buffer.concat([constant(zero, 0), step('Where', [...inputs, zero], result)]) });
+  merged.set(product, { inputs, raw: join([constant(zero, 0), step('Where', [...inputs, zero], result)]) });
 }
 
 // The decoder leaves out everything but the last position before it says which word comes next. The app also asks it about
@@ -131,7 +137,7 @@ const kept = parts.filter((part) => {
   return part.no !== RESULT || isWanted(nameOf(part));
 });
 const plan = steps.filter((each) => needed.has(each)).map((each) => merged.get(each)?.raw ?? each.raw);
-const contents = Buffer.concat([...plan, ...kept.map((part) => part.raw)]);
-writeFileSync(output, Buffer.concat(model.map((field) => (field === graph ? block(GRAPH, contents) : field.raw))));
+const contents = join([...plan, ...kept.map((part) => part.raw)]);
+writeFileSync(output, join(model.map((field) => (field === graph ? block(GRAPH, contents) : field.raw))));
 const conversions = merged.size - norms - products - (last ? 1 : 0);
 console.log(`${steps.length} steps became ${plan.length}: merged ${norms} normalisations and ${products} additions, avoided ${conversions} conversions.`);

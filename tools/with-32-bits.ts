@@ -2,13 +2,18 @@
 // This makes it compute with 32 bits. The weights stay as they are, in their own file: a step at the beginning converts
 // them, once, when the model is loaded.
 
-import { FLOAT, FLOAT16, INPUT, INT32, NOTE, RESULT, STEP, WEIGHT, block, change, constant, fields, integer, one, readStep, step, texts } from './onnx.ts';
+import {
+  FLOAT, FLOAT16, INPUT, INT32, NOTE, RESULT, STEP, WEIGHT,
+  block, change, constant, fields, integer, join, one, readStep, retyped, step, texts, widened,
+} from '../src/onnx.ts';
+
+type Bytes = Uint8Array<ArrayBuffer>;
 
 /** `forCpu` because the runtime for browsers with a GPU can only look up words in 4 bits per number there. */
-export function with32Bits(graph: Buffer, forCpu: boolean): Buffer {
+export function with32Bits(graph: Bytes, forCpu: boolean): Bytes {
   const parts = fields(graph);
   const converted = new Map<string, string>();
-  const conversions: Buffer[] = [];
+  const conversions: Bytes[] = [];
 
   const weights = parts.filter((part) => part.no === WEIGHT).map(({ body }) => {
     if (one(body, 2)!.value !== FLOAT16) return block(WEIGHT, moved(body));
@@ -38,51 +43,22 @@ export function with32Bits(graph: Buffer, forCpu: boolean): Buffer {
 
   const others = parts.filter(({ no }) => ![STEP, WEIGHT, NOTE].includes(no));
   const ends = others.map((part) => ([INPUT, RESULT].includes(part.no) ? block(part.no, retyped(part.body)) : part.raw));
-  return Buffer.concat([...conversions, ...steps, ...weights, ...ends]);
+  return join([...conversions, ...steps, ...weights, ...ends]);
 }
 
 /** The library looks for the weights under the name of the version with 32 bits. */
-const moved = (tensor: Buffer) =>
+const moved = (tensor: Bytes) =>
   change(tensor, ({ no, body }) => {
     const [key, value] = no === 13 ? [texts(body, 1)[0], texts(body, 2)[0]!] : [];
-    return key === 'location' ? block(13, Buffer.concat([block(1, key), block(2, value!.replace('_q4f16.', '_q4.'))])) : undefined;
+    return key === 'location' ? block(13, join([block(1, key), block(2, value!.replace('_q4f16.', '_q4.'))])) : undefined;
   });
 
-/** A tensor in the graph itself, with 32 bits. */
-function widened(tensor: Buffer): Buffer {
-  if (one(tensor, 2)?.value !== FLOAT16) return tensor;
-  const raw = one(tensor, 9);
-  if (!raw) throw new Error('This tensor is stored in another way.');
-  const halves = Array.from({ length: raw.body.length / 2 }, (_, i) => fromHalf(raw.body.readUInt16LE(2 * i)));
-  const data = Buffer.alloc(4 * halves.length);
-  halves.forEach((value, i) => data.writeFloatLE(value, 4 * i));
-  return change(tensor, ({ no }) => (no === 2 ? integer(2, FLOAT) : no === 9 ? block(9, data) : undefined));
-}
-
-function fromHalf(bits: number): number {
-  const sign = bits & 0x8000 ? -1 : 1;
-  const exponent = (bits >> 10) & 31;
-  const fraction = bits & 1023;
-  if (exponent === 31) return fraction ? NaN : sign * Infinity;
-  return exponent ? sign * (1 + fraction / 1024) * 2 ** (exponent - 15) : sign * fraction * 2 ** -24;
-}
-
-/** The type of an input or a result: 2 is the type, 1 its tensor, and 1 again the kind of its numbers. */
-const retyped = (value: Buffer) =>
-  change(value, (type) =>
-    type.no !== 2 ? undefined
-    : block(2, change(type.body, (tensor) =>
-        tensor.no !== 1 ? undefined
-        : block(1, change(tensor.body, ({ no, value }) => (no === 1 && value === FLOAT16 ? integer(1, FLOAT) : undefined))),
-      )),
-  );
-
-const numberOf = (attributes: Buffer[], name: string) => one(attributes.find((each) => texts(each, 1)[0] === name)!, 3)!.value;
+const numberOf = (attributes: Bytes[], name: string) => one(attributes.find((each) => texts(each, 1)[0] === name)!, 3)!.value;
 
 /** Rows of a table with 4 bits per number, two of them in each byte with the first one in the lower half. */
-function lookUp([table, rows, scales]: string[], output: string, blockSize: number): Buffer {
+function lookUp([table, rows, scales]: string[], output: string, blockSize: number): Bytes {
   const at = (name: string) => `${output}/${name}`;
-  return Buffer.concat([
+  return join([
     constant(at('16'), 16, INT32),
     constant(at('8'), 8, FLOAT),
     constant(at('last'), [-1]),

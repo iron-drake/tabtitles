@@ -31,7 +31,7 @@ import { Speakers } from './speech/speakers.ts';
 import { merge, namesAdded, namesOf, termsIn } from './term-list.ts';
 import { MAX_RECORDED, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
-import { openTranslator } from './translate/translator.ts';
+import { LFM2, closeTranslators, hasBuiltIn, lfm2, openTranslator } from './translate/translator.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -44,6 +44,7 @@ const joinPage = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
 const modelSelect = $<HTMLSelectElement>('model');
 const gpuBox = $<HTMLInputElement>('gpu');
+const betterBox = $<HTMLInputElement>('better');
 const roomView = $('room');
 const microphoneSelect = $<HTMLSelectElement>('microphone');
 const micButton = $<HTMLButtonElement>('mic');
@@ -60,10 +61,16 @@ let room = '';
 let pair: Pair = ['en', 'ja'];
 let device: Device = { gpu: false, gpuForCohere: false, phone: isPhone(), crashed: [], tooSlow: {} }; // until the browser has said whether there is a GPU
 
+let isDeviceKnown = false;
+
 let client: RoomClient | null = null;
 let me: Person | undefined;
 let micOn = false;
-const translator = new LiveTranslator(openTranslator, publish, showTranslationStatus);
+const translator = new LiveTranslator(
+  (from, to, tell) => openTranslator(from, to, tell, wantsBetter()),
+  publish,
+  showTranslationStatus,
+);
 const captioner = new Captioner({
   status: showStatus,
   level: (level) => micButton.style.setProperty('--level', level.toFixed(2)),
@@ -87,6 +94,9 @@ function remember(key: string, value: string): void {
 
 const names = (languages: readonly Language[]) => languages.map(languageName).join(' or ');
 const wish = () => ({ model: modelSelect.value, gpu: gpuBox.checked }) as Wish;
+/** Chrome and Edge have a translator of their own, and phones little memory. */
+const offersBetter = () => LFM2.knows(pair) && !hasBuiltIn() && !device.phone && device.gpuForCohere && gpuBox.checked;
+const wantsBetter = () => offersBetter() && betterBox.checked;
 
 // ---- Start page ----
 
@@ -190,8 +200,9 @@ function complain(form: HTMLFormElement, problem: string): void {
 // ---- Join page ----
 
 modelSelect.append(new Option('Automatic', 'auto'), ...MODELS.map((model) => new Option('', model)));
-void thisDevice().then((found) => {
+const deviceKnown = thisDevice().then((found) => {
   device = found;
+  isDeviceKnown = true;
   describeModel();
 });
 modelSelect.value = recall('model')?.replace(/^nano.+/, 'cohere') ?? 'auto'; // there used to be one for each processor
@@ -202,8 +213,21 @@ modelSelect.onchange = gpuBox.onchange = () => {
   remember('gpu', gpuBox.checked ? 'on' : 'off');
   const { model } = wish();
   if (model !== 'auto') forgetSpeeds(model); // picked on purpose, so try again
+  freeTranslators(); // without the GPU, it is another one
   describeModel();
 };
+betterBox.checked = recall('better-translation') === 'on';
+betterBox.onchange = () => {
+  remember('better-translation', betterBox.checked ? 'on' : 'off');
+  lfm2.problem = undefined; // try again
+  freeTranslators();
+  describeModel();
+};
+/** They are loaded again when somebody needs them, and then those that are wanted by now. */
+function freeTranslators(): void {
+  closeTranslators();
+  translator.startOver();
+}
 nameInput.value = recall('name') ?? '';
 
 joinPage.onsubmit = (event) => {
@@ -265,7 +289,12 @@ function describeModel(): void {
   const best = (device: Device) => plansFor(pair, wish(), device)[0]!;
   const plan = best(device);
   let hint = `If you speak: ${onDevice(plan)}. Downloads ${plan.megabytes}\u00a0MB the first time.`;
-  if (!('Translator' in self)) hint += ` The translator is about ${2 * translatorSize(pair)}\u00a0MB more.`;
+  const better = wantsBetter();
+  if (!hasBuiltIn()) {
+    const megabytes = better ? LFM2.megabytes : 2 * translatorSize(pair);
+    hint += ` The ${better ? 'better ' : ''}translator is about ${megabytes}\u00a0MB more.`;
+  }
+  $('better-choice').hidden = !offersBetter();
   // TinyASR writes the same without one, only a little later.
   const withGpu = best({ ...device, gpu: true, gpuForCohere: true });
   if (device.noGpu && plan !== withGpu && !withGpu.packs) hint += ` ${device.noGpu}`;
@@ -578,7 +607,8 @@ function closeRoom(): void {
   voices.clear();
   correction.close();
   small.close();
-  translator.forget();
+  if (wantsBetter()) freeTranslators(); // somebody who only reads the next time does not need it
+  else translator.forget();
   client?.leave();
   client = null;
   me = undefined;
@@ -677,6 +707,8 @@ function itWas(id: string, voice: number): void {
 function prepareTranslator(): void {
   // Phones have little memory and often a weak connection, so there it is one large download after the other.
   if (device.phone && !micButton.classList.contains('on')) return;
+  // Right after the page has opened, it does not know yet whether there is a GPU for the better one.
+  if (betterBox.checked && !hasBuiltIn() && !isDeviceKnown) return void deviceKnown.then(prepareTranslator);
   // Chrome wants a click for each direction, and there was only one. So begin with the more likely one.
   const [one, other] = pair;
   translator.prepare(preferredLanguage(pair) === other ? [other, one] : pair);
@@ -686,7 +718,7 @@ function prepareTranslator(): void {
 addEventListener('online', () => micOn && prepareTranslator()); // in case it could not be loaded before
 
 function showTranslationStatus(): void {
-  const text = micOn ? translator.message(pair) : '';
+  const text = micOn ? translator.message(pair, wantsBetter() && !lfm2.problem ? LFM2.megabytes : undefined) : '';
   if ($('translation-status').textContent !== text) $('translation-status').textContent = text;
 }
 
@@ -728,6 +760,8 @@ function showStatus(status: Status): void {
       microphoneInUse = status.microphone;
       if (!wasOn) void listMicrophones();
       detail += status.problem ? ` ${status.problem}` : whyNotBest(status.plan) + whyNoGpu(status.plan);
+      if (wantsBetter() && lfm2.problem) detail += ` ${LFM2.name} does not work here: ${lfm2.problem}`;
+      else if (wantsBetter() && lfm2.pace) detail += ` ${LFM2.name} translates, ${(lfm2.pace / 1000).toFixed(1)} s per sentence.`;
       client?.mic(status.speaking ? 'speaking' : 'listening');
       break;
   }

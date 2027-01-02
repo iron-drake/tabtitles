@@ -9,8 +9,10 @@ import wasmUrl from './bergamot-translator.wasm?url';
 /** Without a text, it only loads what it takes to translate from one language to the other. */
 export type TranslationRequest = { id: number; from: Language; to: Language; text?: string };
 export type TranslationResponse =
-  | { id: number; text: string }
-  | { id: number; error: string }
+  /** Some also say how many milliseconds a sentence takes. */
+  | { id: number; text: string; pace?: number }
+  /** `unreachable` if a model could not be downloaded, so there is nothing wrong with the model or this device. */
+  | { id: number; error: string; unreachable?: boolean }
   /** While it loads: how much there is by now, or that the connection broke off. */
   | { id: number; bytes: number; trouble: boolean };
 
