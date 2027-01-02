@@ -359,6 +359,10 @@ export function withPhrases(from: Language, to: Language, translate: Translate):
   };
 }
 
+/** Each with the space after it. Neither "Mr. Brown" nor "3.5" nor "3 p.m. tomorrow" ends after the dot. */
+export const sentencesIn = (text: string): string[] =>
+  text.match(/.+?(?:(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|[ap]\.m))[.!?]+(?=\s+[^\d\p{Ll}]|\s*$)|[。！？]+|$)\s*/gsu) ?? [];
+
 /** A piece of a text, with its translation if the list has one. */
 interface Piece {
   text: string;
@@ -409,7 +413,7 @@ export class Phrases {
   split(text: string): Piece[] {
     const pieces: Piece[] = [];
     let unknown = '';
-    for (const sentence of text.match(/.+?(?:[.!?]+(?=\s+\D|\s*$)|[。！？]+|$)\s*/gs) ?? []) {
+    for (const sentence of sentencesIn(text)) {
       for (const piece of this.#read(sentence)) {
         if (piece.translation) {
           if (unknown.trim()) pieces.push({ text: unknown.trim() });

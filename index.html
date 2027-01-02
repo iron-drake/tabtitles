@@ -111,9 +111,18 @@
           <p class="hint" id="model-hint"></p>
 
           <details>
-            <summary>Speech model and GPU</summary>
+            <summary>Models and GPU</summary>
             <select id="model" aria-label="Speech model" aria-describedby="model-hint"></select>
             <label class="tick"><input type="checkbox" id="gpu" aria-describedby="model-hint" />Use GPU when available</label>
+            <div id="better-choice" hidden>
+              <label class="tick"><input type="checkbox" id="better" aria-describedby="better-hint" />Better translation</label>
+              <p class="hint" id="better-hint">
+                LFM2, a small language model, then translates what you say for everyone in the room. It is 316 MB to download
+                the first time, and takes about 0.4 GB of memory, like the usual translator. Free to use, except for
+                <a href="https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT/blob/main/LICENSE" target="_blank" rel="noopener">companies
+                with a revenue of 10 million dollars a year or more</a>.
+              </p>
+            </div>
           </details>
 
           <div class="actions always">

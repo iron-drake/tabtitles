@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { withPhrases } from '../src/translate/phrases.ts';
+import { sentencesIn, withPhrases } from '../src/translate/phrases.ts';
 
 /** What the translator gets is between angle brackets. */
 const toJapanese = withPhrases('en', 'ja', async (text) => `<${text}>`);
@@ -65,4 +65,13 @@ test('but it gets everything that belongs together', async () => {
 test('an empty translation stays empty, and other languages only have the translator', async () => {
   assert.equal(await withPhrases('en', 'ja', async () => '')('Something else.'), '');
   assert.equal(await withPhrases('en', 'de', async (text) => `<${text}>`)('I see.'), '<I see.>');
+});
+
+test('a sentence does not end after every dot', () => {
+  const sentences = (text: string) => sentencesIn(text).map((sentence) => sentence.trim());
+  assert.deepEqual(sentences('I met Mr. Brown. He is fine! Is it 3.5 percent? Yes'), ['I met Mr. Brown.', 'He is fine!', 'Is it 3.5 percent?', 'Yes']);
+  assert.deepEqual(sentences('At 3 p.m. Tokyo time. See you.'), ['At 3 p.m. Tokyo time.', 'See you.']);
+  assert.deepEqual(sentences('Well... maybe. Wait'), ['Well... maybe.', 'Wait']);
+  assert.deepEqual(sentences('はい。3時です！では、また'), ['はい。', '3時です！', 'では、また']);
+  assert.deepEqual(sentences(''), []);
 });

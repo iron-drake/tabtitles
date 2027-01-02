@@ -130,3 +130,41 @@ test('what was said before the translator was ready is translated later, also af
   await settled();
   assert.deepEqual(published, ['First.. <First.>', 'Second.. <Second.>']);
 });
+
+test('while a slow translator is busy, only the newest version of a caption waits for it', async () => {
+  const { live, published, opened, asked } = setup();
+  live.prepare(pair);
+  opened.forEach((o) => o.open());
+  for (const text of ['One two three four', 'One two three four five', 'One two three four five six']) {
+    live.add(caption(text), pair);
+    await settled();
+  }
+  live.add({ ...caption('Another one from before.', true), id: 'u0' }, pair);
+  await settled();
+  assert.deepEqual(asked.map((a) => a.text), ['One two three four', 'Another one from before.']);
+  live.add(caption('一二三四五六七八', true, 'ja'), pair); // it was the other language after all
+  asked[0]!.fail();
+  await settled();
+  assert.deepEqual(asked.slice(2).map((a) => a.text), ['一二三四五六七八']);
+  asked.slice(1).forEach((a) => a.answer());
+  await settled();
+  assert.deepEqual(published, ['Another one from before.. <Another one from before.>', '一二三四五六七八. <一二三四五六七八>']);
+});
+
+test('after a change of the translators, they are opened anew when somebody needs them', async () => {
+  const { live, published, opened, asked } = setup();
+  live.add(caption('Good morning everyone.', true), pair);
+  opened[0]!.open();
+  await settled();
+  live.startOver();
+  asked[0]!.fail(); // the old one was closed
+  await settled();
+  assert.equal(opened.length, 1);
+  live.add({ ...caption('Good evening everyone.', true), id: 'u2' }, pair);
+  assert.equal(opened.length, 2);
+  opened[1]!.open();
+  await settled();
+  asked[1]!.answer();
+  await settled();
+  assert.deepEqual(published, ['Good evening everyone.. <Good evening everyone.>']);
+});
