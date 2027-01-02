@@ -271,8 +271,10 @@ and the results there were just as good.
 | Two people | 26 | 25 | 98 % of the time |
 | Alone, and changing between Japanese and English | 12 | 12 | all the time |
 
-Where it goes wrong, they mostly talk at the same time, or only say a word such as "Yes". A voice from a loudspeaker counts
-as a person, too. What the app knows about a voice stays in the page, and is gone when you leave the room.
+That is for single pieces. In the whole app, 90 to 99 % of what two people said in five real conversations of four minutes
+had the right name. The rest is mostly in captions with both of them, because one went on without a pause, or only said a
+word such as "Yes". A voice from a loudspeaker counts as a person, too. What the app knows about a voice stays in the page,
+and is gone when you leave the room.
 
 ### Names and terms
 
