@@ -116,6 +116,9 @@ async function translate(text: string, model: object): Promise<string> {
   return translation;
 }
 
+/** The engine takes the dot after a title for the end of a sentence, and makes two of "Thank you, Mr. Brown." */
+const withoutTitleDots = (text: string) => text.replace(/\b(Mr|Mrs|Ms|Dr|Prof)\.(?= )/g, '$1');
+
 /** The models write "yes." without a capital, and Latin marks in Japanese and Chinese. */
 const tidy = (text: string, language: Language) =>
   ['ja', 'zh'].includes(language) ? text.replaceAll('?', '？').replaceAll('!', '！')
@@ -132,8 +135,12 @@ self.onmessage = async ({ data: { id, from, to, text = '' } }: MessageEvent<Tran
     reply({ id, bytes, trouble });
   };
   try {
-    const models = steps(from, to).map((pair) => load(pair, news));
-    for (const model of await Promise.all(models)) if (text) text = await translate(text, model);
+    const pairs = steps(from, to);
+    const models = await Promise.all(pairs.map((pair) => load(pair, news)));
+    for (const [i, model] of models.entries()) {
+      if (pairs[i]!.startsWith('en-')) text = withoutTitleDots(text);
+      if (text) text = await translate(text, model);
+    }
     reply({ id, text: tidy(text, to) });
   } catch (error) {
     reply({ id, error: error instanceof Error ? error.message : `the engine failed (${error})` });

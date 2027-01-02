@@ -48,6 +48,14 @@ room keeps its languages. If you want others, create a new one.
   time, it needs a click or key press for each direction, so the page asks for another one. Other browsers load the
   models that Firefox uses for web pages (50 MB for English to Japanese, 55 MB back) from Hugging Face. On 600 sentences
   from Japanese and English business dialogues, the one in Chrome was slightly closer to the human translations.
+- **Short replies** between English and Japanese have their own translations. Translators learn from web pages, where
+  nobody talks like people in a meeting: Firefox's makes 見える (I can see it) of "I see.", nothing at all of "Yep.", and
+  "I'm stinging." of かしこまりました。 So `src/translate/phrases.ts` lists about 1,000 such replies, and the translator only
+  gets the rest. In business conversations that the list was not made with, it changes one sentence in eight. Those are
+  closer to the human translations than before: with Firefox's translator, chrF 34 instead of 23 into Japanese, and 42
+  instead of 39 into English. With Chrome's, it is 36 instead of 28, and 41 instead of 39.
+- **Mr. Brown:** Firefox's engine takes the dot for the end of the sentence, and made ミスター。ブラウン of him. So it gets the
+  title without the dot.
 - **Without a translation,** for example because the translator could not be loaded, the other half shows the original
   after a few seconds, in grey and marked "Not translated".
 - **How it knows the language:** Cohere's model finds out by itself. If the two languages are written differently, such
@@ -388,7 +396,7 @@ has the current state.
 | `src/speech/doubts.ts` | Finds the words that a model was not sure of, and what else they could be |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
-| `src/translate/` | The translators: the browser's own, and Firefox's |
+| `src/translate/` | The translators: the browser's own, and Firefox's, with our own translations of short replies |
 | `src/steady-fetch.ts`, `src/speech/pieces.ts` | Downloads that go on after an interruption, or after a crash |
 | `src/speech/firefox-gpu.ts` | Works around a delay of 100 ms in Firefox up to version 163 |
 | `tools/merge-steps.ts` | Makes the files in `src/speech/cohere`, which say how Cohere's model computes, so that browsers run it faster |
