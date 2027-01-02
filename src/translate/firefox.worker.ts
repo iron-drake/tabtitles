@@ -4,10 +4,11 @@
 import type { Language } from '../../shared/languages.ts';
 import { discard, loadFile, loadOnce, type News } from '../steady-fetch.ts';
 import { loadBergamot, type Bergamot, type Memory } from './bergamot-translator.js';
+import type { Context } from './translator.ts';
 import wasmUrl from './bergamot-translator.wasm?url';
 
 /** Without a text, it only loads what it takes to translate from one language to the other. */
-export type TranslationRequest = { id: number; from: Language; to: Language; text?: string };
+export type TranslationRequest = { id: number; from: Language; to: Language; text?: string } & Partial<Context>;
 export type TranslationResponse =
   /** Some also say how many milliseconds a sentence takes. */
   | { id: number; text: string; pace?: number }

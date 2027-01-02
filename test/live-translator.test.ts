@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OwnCaption } from '../shared/protocol.ts';
-import type { Translate, Waiting } from '../src/translate/translator.ts';
+import type { Context, Translate, Waiting } from '../src/translate/translator.ts';
 import { LiveTranslator } from '../src/translate/live-translator.ts';
 
 const pair = ['en', 'ja'] as const;
@@ -9,12 +9,14 @@ const caption = (text: string, final = false, lang = 'en'): OwnCaption => ({ id:
 const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 /** Translators that are opened, and texts that are translated, only when the test says so. */
-function setup(againMs?: number) {
+function setup(againMs?: number, contextOf = (_: OwnCaption): Context => ({ before: [], terms: [] })) {
   const published: string[] = [];
   const opened: { key: string; open: () => void; fail: () => void; tell: (waiting: Waiting) => void }[] = [];
-  const asked: { text: string; answer: () => void; fail: () => void }[] = [];
-  const translate: Translate = (text) =>
-    new Promise((resolve, reject) => asked.push({ text, answer: () => resolve(`<${text}>`), fail: () => reject(new Error('gone')) }));
+  const asked: { text: string; context?: Context; answer: () => void; fail: () => void }[] = [];
+  const translate: Translate = (text, context) =>
+    new Promise((resolve, reject) =>
+      asked.push({ text, context, answer: () => resolve(`<${text}>`), fail: () => reject(new Error('gone')) }),
+    );
   const live = new LiveTranslator(
     (from, to, tell) =>
       new Promise((resolve, reject) =>
@@ -22,6 +24,7 @@ function setup(againMs?: number) {
       ),
     ({ text, final, translation }) => published.push(`${text}${final ? '.' : '…'} ${translation}`),
     () => {},
+    contextOf,
     againMs,
   );
   return { live, published, opened, asked };
@@ -167,4 +170,16 @@ test('after a change of the translators, they are opened anew when somebody need
   asked[1]!.answer();
   await settled();
   assert.deepEqual(published, ['Good evening everyone.. <Good evening everyone.>']);
+});
+
+test('the translator is told what was said until then', async () => {
+  const before: Context['before'][number][] = [];
+  const { live, opened, asked } = setup(undefined, () => ({ before: [...before], terms: [] }));
+  live.prepare(pair);
+  before.push({ from: 'We sell parts.', to: '部品を売っています。' });
+  live.add(caption('What is the volume like?', true), pair); // while the translator is still loading
+  before.push({ from: 'To a car maker.', to: '自動車メーカーにです。' });
+  opened[0]!.open();
+  await settled();
+  assert.deepEqual(asked[0]!.context!.before.map(({ from }) => from), ['We sell parts.', 'To a car maker.']);
 });

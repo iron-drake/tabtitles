@@ -5,8 +5,16 @@ import type { Language, Pair } from '../../shared/languages.ts';
 import { Unreachable } from '../steady-fetch.ts';
 import type { TranslationRequest, TranslationResponse } from './firefox.worker.ts';
 import { withPhrases } from './phrases.ts';
+import { LANGUAGES, type Said } from './plamo/prompt.ts';
 
-export type Translate = (text: string) => Promise<string>;
+/** What it helps to know besides the text. Only the better translator makes something of it. */
+export interface Context {
+  /** What was said before, the oldest first. */
+  before: readonly Said[];
+  /** What names and terms are called in the other language. */
+  terms: readonly Said[];
+}
+export type Translate = (text: string, context?: Context) => Promise<string>;
 
 /**
  * Why there is no translator yet: the browser first wants a click or a key press, the connection broke off, or it is
@@ -31,9 +39,9 @@ const PROGRESS_MS = 30_000;
 export const hasBuiltIn = () => 'Translator' in self;
 
 /** The better one. In megabytes, it is this large. */
-export const LFM2 = { name: 'LFM2', megabytes: 316, knows: (pair: Pair) => pair.includes('en') && pair.includes('ja') };
+export const PLAMO = { name: 'PLaMo', megabytes: 548, knows: (pair: Pair) => pair.every((language) => language in LANGUAGES) };
 /** What is known about it on this device. */
-export const lfm2 = {
+export const plamo = {
   /** How long it takes for a sentence, in milliseconds, once it has been loaded. */
   pace: undefined as number | undefined,
   /** Why it does not work here. */
@@ -42,15 +50,15 @@ export const lfm2 = {
 
 /** With `better`, the better one is used if it works here. */
 export async function openTranslator(from: Language, to: Language, tell: (waiting: Waiting) => void, better = false): Promise<Translate> {
-  if (better && !lfm2.problem) {
+  if (better && !plamo.problem) {
     try {
-      ({ pace: lfm2.pace } = await lfm2Worker.ask({ from, to }, tell));
-      return withPhrases(from, to, (text) => askLfm2({ from, to, text }));
+      ({ pace: plamo.pace } = await plamoWorker.ask({ from, to }, tell));
+      return withPhrases(from, to, (text, context) => askPlamo({ from, to, text, ...context }));
     } catch (error) {
       if (error instanceof Unreachable || error instanceof Closed) throw error;
-      console.warn(`${LFM2.name} does not work here.`, error);
-      lfm2.problem = (error as Error).message;
-      lfm2Worker.close(error as Error);
+      console.warn(`${PLAMO.name} does not work here.`, error);
+      plamo.problem = (error as Error).message;
+      plamoWorker.close(error as Error);
       tell(0);
     }
   }
@@ -63,14 +71,14 @@ export async function openTranslator(from: Language, to: Language, tell: (waitin
 }
 
 /** It loses the GPU, for example, when a computer sleeps. That is no problem, unless it happens again right away. */
-async function askLfm2(request: Omit<TranslationRequest, 'id'>): Promise<string> {
+async function askPlamo(request: Omit<TranslationRequest, 'id'>): Promise<string> {
   try {
-    return (await lfm2Worker.ask(request)).text;
+    return (await plamoWorker.ask(request)).text;
   } catch (error) {
     if (!(error instanceof Closed) && error !== lastStop.error) {
-      if (performance.now() - lastStop.at < SOON_MS) lfm2.problem = (error as Error).message;
+      if (performance.now() - lastStop.at < SOON_MS) plamo.problem = (error as Error).message;
       lastStop = { error: error as Error, at: performance.now() };
-      lfm2Worker.close(error as Error); // the next request starts a new one
+      plamoWorker.close(error as Error); // the next request starts a new one
     }
     throw error;
   }
@@ -80,9 +88,9 @@ const SOON_MS = 60_000;
 
 /** Gives back the memory of the translators. */
 export function closeTranslators(): void {
-  lfm2Worker.close();
+  plamoWorker.close();
   firefoxWorker.close();
-  lfm2.pace = undefined;
+  plamo.pace = undefined;
 }
 
 async function openBuiltIn(languages: FromTo, tell: (waiting: Waiting) => void): Promise<Translate | undefined> {
@@ -194,7 +202,7 @@ class TranslationWorker {
 const firefoxWorker = new TranslationWorker(
   () => new Worker(new URL('./firefox.worker.ts', import.meta.url), { type: 'module', name: 'translator' }),
 );
-const lfm2Worker = new TranslationWorker(
-  () => new Worker(new URL('./lfm2.worker.ts', import.meta.url), { type: 'module', name: 'translator' }),
+const plamoWorker = new TranslationWorker(
+  () => new Worker(new URL('./plamo.worker.ts', import.meta.url), { type: 'module', name: 'translator' }),
   60_000,
 );

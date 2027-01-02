@@ -111,15 +111,47 @@ export function readStep(raw: Bytes): Step {
 }
 
 /** A new step. Its attributes are either complete, or numbers with a name. */
-export function step(op: string, inputs: string[], output: string, attributes: (Bytes | [string, number])[] = [], name = `${output}/${op}`, domain?: string): Bytes {
+export function step(
+  op: string,
+  inputs: string[],
+  output: string | string[],
+  attributes: (Bytes | [string, number])[] = [],
+  name = `${[output].flat()[0]}/${op}`,
+  domain?: string,
+): Bytes {
   const written = attributes.map((each) =>
     Array.isArray(each) ? block(5, join([block(1, each[0]), integer(3, each[1]), integer(20, 2)])) : each,
   );
-  return block(STEP, join([...inputs.map((i) => block(1, i)), block(2, output), block(3, name), block(4, op), ...written, ...(domain === undefined ? [] : [block(7, domain)])]));
+  const names = [...inputs.map((each) => block(1, each)), ...[output].flat().map((each) => block(2, each)), block(3, name), block(4, op)];
+  return block(STEP, join([...names, ...written, ...(domain === undefined ? [] : [block(7, domain)])]));
 }
 
-/** A step that always gives these numbers: a list, or a single one. */
-export function constant(output: string, values: number | number[], type = INT64): Bytes {
+/** For an attribute that is not a whole number. */
+export function fraction(name: string, value: number): Bytes {
+  const bytes = bytesOf(4, (view) => view.setFloat32(0, value, true));
+  return block(5, join([block(1, name), join([number(2 * 8 + 5), bytes]), integer(20, 1)]));
+}
+
+/** An input or a result of the whole plan. Sizes that can be any have a name. */
+export function value(name: string, type: number, sizes: (number | string)[]): Bytes {
+  const shape = sizes.map((size) => block(1, typeof size === 'number' ? integer(1, size) : block(2, size)));
+  return join([block(1, name), block(2, block(1, join([integer(1, type), block(2, join(shape))])))]);
+}
+
+/** A tensor in another file. */
+export function outside(name: string, type: number, sizes: number[], file: string, from: number, bytes: number): Bytes {
+  const where = [['location', file], ['offset', `${from}`], ['length', `${bytes}`]] as const;
+  return block(WEIGHT, join([
+    ...sizes.map((size) => integer(1, size)),
+    integer(2, type),
+    block(8, name),
+    ...where.map(([key, text]) => block(13, join([block(1, key), block(2, text)]))),
+    integer(14, 1),
+  ]));
+}
+
+/** A step that always gives these numbers: a list, a single one, or a table of these `sizes`. */
+export function constant(output: string, values: number | number[], type = INT64, sizes?: number[]): Bytes {
   const list = [values].flat();
   const size = type === INT64 ? 8 : 4;
   const data = bytesOf(list.length * size, (view) =>
@@ -129,8 +161,8 @@ export function constant(output: string, values: number | number[], type = INT64
       else view.setFloat32(i * size, value, true);
     }),
   );
-  const sizes = Array.isArray(values) ? [integer(1, list.length)] : [];
-  const tensor = join([...sizes, integer(2, type), block(9, data)]);
+  const dimensions = (sizes ?? (Array.isArray(values) ? [list.length] : [])).map((size) => integer(1, size));
+  const tensor = join([...dimensions, integer(2, type), block(9, data)]);
   const attribute = join([block(1, 'value'), block(5, tensor), integer(20, 4)]);
   return step('Constant', [], output, [block(5, attribute)]);
 }

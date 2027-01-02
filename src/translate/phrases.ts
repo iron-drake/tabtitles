@@ -353,8 +353,8 @@ export function withPhrases(from: Language, to: Language, translate: Translate):
   const table = TABLES[`${from}-${to}`];
   if (!table) return translate;
   const phrases = new Phrases(table, from === 'en');
-  return async (text) => {
-    const pieces = phrases.split(text).map((piece) => piece.translation ?? translate(piece.text));
+  return async (text, context) => {
+    const pieces = phrases.split(text).map((piece) => piece.translation ?? translate(piece.text, context));
     return (await Promise.all(pieces)).filter(Boolean).join(to === 'en' ? ' ' : '');
   };
 }

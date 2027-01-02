@@ -4,7 +4,7 @@ import type { Language, Pair } from '../../shared/languages.ts';
 import type { OwnCaption } from '../../shared/protocol.ts';
 import { languageName } from '../languages.ts';
 import { wordCount } from '../speech/clean-text.ts';
-import type { Translate, Waiting } from './translator.ts';
+import type { Context, Translate, Waiting } from './translator.ts';
 
 /** The beginning of a sentence needs this many words to make any sense in the other language. */
 const WORTH_TRANSLATING = 4;
@@ -28,6 +28,8 @@ export class LiveTranslator {
   #open: Open;
   #publish: (caption: OwnCaption) => void;
   #messageChanged: () => void;
+  /** What a translator should know about a caption. */
+  #contextOf: (caption: OwnCaption) => Context;
   #againMs: number;
   /** By the two languages, such as "en-ja". */
   #directions = new Map<string, Direction>();
@@ -36,10 +38,17 @@ export class LiveTranslator {
   /** Captions of which a version is being translated right now. */
   #busy = new Set<string>();
 
-  constructor(open: Open, publish: (caption: OwnCaption) => void, messageChanged: () => void, againMs = AGAIN_MS) {
+  constructor(
+    open: Open,
+    publish: (caption: OwnCaption) => void,
+    messageChanged: () => void,
+    contextOf: (caption: OwnCaption) => Context,
+    againMs = AGAIN_MS,
+  ) {
     this.#open = open;
     this.#publish = publish;
     this.#messageChanged = messageChanged;
+    this.#contextOf = contextOf;
     this.#againMs = againMs;
   }
 
@@ -99,7 +108,7 @@ export class LiveTranslator {
         return;
       }
       this.#busy.add(caption.id);
-      const translation = await translate(caption.text).catch((error) => {
+      const translation = await translate(caption.text, this.#contextOf(caption)).catch((error) => {
         // Chrome restarts its translator when another website installs a language. The old one is dead then.
         console.warn('A caption could not be translated.', error);
         if (this.#directions.get(keyFor(from, pair)) === direction) this.#directions.delete(keyFor(from, pair));
