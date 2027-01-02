@@ -105,6 +105,14 @@ function isName(word: string, before: string, after: string, language: Language)
   return language !== NOUNS_TOO && !isFirst && !isTitle;
 }
 
+/** Whether a text has this name or term in it, as a whole word. Only for Latin letters: others are not the same everywhere. */
+export function standsIn(text: string, term: string): boolean {
+  if (!/^[\p{Script=Latin}\p{N}\p{P}\p{S}\p{Z}\p{M}]*$/u.test(term)) return false;
+  const letter = '[\\p{Script=Latin}\\p{N}]';
+  const escaped = term.replace(/[^\p{L}\p{N}\p{Z}]/gu, (sign) => `\\u{${sign.codePointAt(0)!.toString(16)}}`);
+  return new RegExp(`(?<!${letter})${escaped}(?!${letter})`, 'u').test(text);
+}
+
 /** Puts two changes of the same list together. What either of them has deleted is gone. New terms of the others come last. */
 export function merge(before: readonly string[], mine: readonly string[], theirs: readonly string[]): string[] {
   const [old, here, there] = [new Set(before), new Set(mine), new Set(theirs)];

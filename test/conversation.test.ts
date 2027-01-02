@@ -104,3 +104,15 @@ test('the small window begins with what was said last', () => {
   assert.deepEqual(conversation.latest(2).map(({ text }) => text), ['Two.', 'Three.'], 'but nothing that is unfinished');
   assert.equal(conversation.latest(20).length, 3);
 });
+
+test('what was said before a caption, by anybody', () => {
+  const conversation = new Conversation();
+  const all = ['One.', 'Two.', 'Three.', 'Four.'].map((text, i) => caption(i % 2 ? 'Ben' : 'Ann', text));
+  for (const each of all) conversation.add(each);
+  conversation.add(caption('Ben', 'Not finis', { final: false }));
+  const before = (each: Caption, most: number) => conversation.before(each.speaker, each.id, most).map(({ text }) => text);
+  assert.deepEqual(before(all[3]!, 8), ['One.', 'Two.', 'Three.']);
+  assert.deepEqual(before(all[3]!, 2), ['Two.', 'Three.']);
+  assert.deepEqual(before(all[0]!, 8), []);
+  assert.deepEqual(before(caption('Ann', 'A new one.'), 2), ['Three.', 'Four.'], 'which is not there yet');
+});

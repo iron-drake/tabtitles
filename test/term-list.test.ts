@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LIMITS, PURPOSE } from '../shared/protocol.ts';
 import { newCode, roomKeys } from '../src/room-keys.ts';
-import { isSameList, merge, namesAdded, namesOf, newestTerms, termsIn, tidyTerms } from '../src/term-list.ts';
+import { isSameList, merge, namesAdded, namesOf, newestTerms, standsIn, termsIn, tidyTerms } from '../src/term-list.ts';
 
 test('a list is one term per line, whatever is around them', () => {
   assert.deepEqual(termsIn(' Tabtitles\r\n\n  Machine   Learning\nTabtitles\n東京　タワー\n'), ['Tabtitles', 'Machine Learning', '東京 タワー']);
@@ -123,4 +123,12 @@ test('a room gets the newest terms, as many as fit', async () => {
   const { seal } = await roomKeys(newCode());
   const { length } = await seal(some, PURPOSE.terms);
   assert.ok(length <= LIMITS.content && length > LIMITS.content * 0.95, `${length}`);
+});
+
+test('a term can be found in a text', () => {
+  assert.ok(standsIn('We pay with HepsiPay.', 'HepsiPay'));
+  assert.ok(standsIn('HepsiPayで払います。', 'HepsiPay'));
+  assert.ok(standsIn('Written in C++, not in C#.', 'C++') && standsIn('Node.js 26', 'Node.js'));
+  assert.ok(!standsIn('The annual report', 'ann') && !standsIn('Annual', 'Ann') && !standsIn('Nodexjs', 'Node.js'));
+  assert.ok(!standsIn('齋藤さんです。', '齋藤'), 'in English, he is called Saito');
 });

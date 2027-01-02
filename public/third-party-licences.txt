@@ -3,7 +3,7 @@ which it contains (https://github.com/dkaraush/tinyasr). It also contains the fo
 
 
 ================================================================================
-ONNX Runtime Web by Microsoft, which runs Cohere's model, the voice detector and LFM2
+ONNX Runtime Web by Microsoft, which runs Cohere's model, the voice detector and PLaMo
 https://github.com/microsoft/onnxruntime
 What it contains itself: https://github.com/microsoft/onnxruntime/blob/v1.31.1/ThirdPartyNotices.txt
 ================================================================================
@@ -32,8 +32,7 @@ SOFTWARE.
 
 
 ================================================================================
-Transformers.js by Hugging Face, which prepares the sound for Cohere's model and writes its text, with Tokenizers.js,
-which LFM2 uses as well
+Transformers.js by Hugging Face, which prepares the sound for Cohere's model and writes its text, with Tokenizers.js
 https://github.com/huggingface/transformers.js
 ================================================================================
 

@@ -31,10 +31,10 @@ import {
   type Wish,
 } from './speech/plans.ts';
 import { Speakers, VoiceModel } from './speech/speakers.ts';
-import { merge, namesAdded, namesOf, termsIn } from './term-list.ts';
+import { merge, namesAdded, namesOf, standsIn, termsIn } from './term-list.ts';
 import { MAX_RECORDED, Transcript, speakerColor } from './transcript.ts';
 import { LiveTranslator, translatorSize } from './translate/live-translator.ts';
-import { LFM2, closeTranslators, hasBuiltIn, lfm2, openTranslator } from './translate/translator.ts';
+import { PLAMO, closeTranslators, hasBuiltIn, openTranslator, plamo, type Context } from './translate/translator.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -75,6 +75,7 @@ const translator = new LiveTranslator(
   (from, to, tell) => openTranslator(from, to, tell, wantsBetter()),
   publish,
   showTranslationStatus,
+  contextOf,
 );
 const models = new Models();
 const shared = { models, detector: new Detector() };
@@ -124,8 +125,8 @@ function remember(key: string, value: string): void {
 
 const names = (languages: readonly Language[]) => languages.map(languageName).join(' or ');
 const wish = () => ({ model: modelSelect.value, gpu: gpuBox.checked }) as Wish;
-/** Chrome and Edge have a translator of their own, and phones little memory. */
-const offersBetter = () => LFM2.knows(pair) && !hasBuiltIn() && !device.phone && device.gpuForCohere && gpuBox.checked;
+/** Phones have too little memory. */
+const offersBetter = () => PLAMO.knows(pair) && !device.phone && device.gpuForCohere && gpuBox.checked;
 const wantsBetter = () => offersBetter() && betterBox.checked;
 
 // ---- Start page ----
@@ -246,10 +247,15 @@ modelSelect.onchange = gpuBox.onchange = () => {
   freeTranslators(); // without the GPU, it is another one
   describeModel();
 };
-betterBox.checked = recall('better-translation') === 'on';
+// There used to be another one behind this switch, with another licence. Nobody needs its files any more.
+if (localStorage.getItem('better-translation')) {
+  localStorage.removeItem('better-translation');
+  void caches.delete('better-translation');
+}
+betterBox.checked = recall('plamo') === 'on';
 betterBox.onchange = () => {
-  remember('better-translation', betterBox.checked ? 'on' : 'off');
-  lfm2.problem = undefined; // try again
+  remember('plamo', betterBox.checked ? 'on' : 'off');
+  plamo.problem = undefined; // try again
   freeTranslators();
   describeModel();
 };
@@ -319,11 +325,8 @@ function describeModel(): void {
   const best = (device: Device) => plansFor(pair, wish(), device)[0]!;
   const plan = best(device);
   let hint = `If you speak: ${onDevice(plan)}. Downloads ${plan.megabytes}\u00a0MB the first time.`;
-  const better = wantsBetter();
-  if (!hasBuiltIn()) {
-    const megabytes = better ? LFM2.megabytes : 2 * translatorSize(pair);
-    hint += ` The ${better ? 'better ' : ''}translator is about ${megabytes}\u00a0MB more.`;
-  }
+  if (wantsBetter()) hint += ` The better translator is ${PLAMO.megabytes}\u00a0MB more.`;
+  else if (!hasBuiltIn()) hint += ` The translator is about ${2 * translatorSize(pair)}\u00a0MB more.`;
   $('better-choice').hidden = !offersBetter();
   // TinyASR writes the same without one, only a little later.
   const withGpu = best({ ...device, gpu: true, gpuForCohere: true });
@@ -749,11 +752,25 @@ function itWas(id: string, voice: number): void {
   publish({ id, text, final, lang, translation, at });
 }
 
+/** So many captions before help to understand one. */
+const MOST_BEFORE = 8;
+
+/** What was said before, by everyone here, in both languages. And names and terms stay as they are on the list. */
+function contextOf({ id, lang, text }: OwnCaption): Context {
+  const said = conversation.said.before(writerOf(id).person?.id ?? '', id, MOST_BEFORE);
+  const before = said.flatMap((caption) => {
+    const { text, translation } = caption;
+    if (!translation) return [];
+    return [caption.lang === lang ? { from: text, to: translation } : { from: translation, to: text }];
+  });
+  return { before, terms: terms.filter((term) => standsIn(text, term)).map((term) => ({ from: term, to: term })) };
+}
+
 function prepareTranslator(): void {
   // Phones have little memory and often a weak connection, so there it is one large download after the other.
   if (device.phone && !micButton.classList.contains('on')) return;
   // Right after the page has opened, it does not know yet whether there is a GPU for the better one.
-  if (betterBox.checked && !hasBuiltIn() && !isDeviceKnown) return void deviceKnown.then(prepareTranslator);
+  if (betterBox.checked && !isDeviceKnown) return void deviceKnown.then(prepareTranslator);
   // Chrome wants a click for each direction, and there was only one. So begin with the more likely one.
   const [one, other] = pair;
   translator.prepare(preferredLanguage(pair) === other ? [other, one] : pair);
@@ -763,7 +780,7 @@ function prepareTranslator(): void {
 addEventListener('online', () => isListening() && prepareTranslator()); // in case it could not be loaded before
 
 function showTranslationStatus(): void {
-  const text = isListening() ? translator.message(pair, wantsBetter() && !lfm2.problem ? LFM2.megabytes : undefined) : '';
+  const text = isListening() ? translator.message(pair, wantsBetter() && !plamo.problem ? PLAMO.megabytes : undefined) : '';
   write('translation-status', text);
 }
 
@@ -835,8 +852,8 @@ function showModel(): void {
     const { plan, milliseconds, problem } = status;
     detail = `${onDevice(plan)}, ${(milliseconds / 1000).toFixed(1)} s per phrase.`;
     detail += problem ? ` ${problem}` : whyNotBest(plan) + whyNoGpu(plan);
-    if (wantsBetter() && lfm2.problem) detail += ` ${LFM2.name} does not work here: ${lfm2.problem}`;
-    else if (wantsBetter() && lfm2.pace) detail += ` ${LFM2.name} translates, ${(lfm2.pace / 1000).toFixed(1)} s per sentence.`;
+    if (wantsBetter() && plamo.problem) detail += ` ${PLAMO.name} does not work here: ${plamo.problem}`;
+    else if (wantsBetter() && plamo.pace) detail += ` ${PLAMO.name} translates, ${(plamo.pace / 1000).toFixed(1)} s per sentence.`;
     modelInUse = plan.id;
   } else modelInUse = undefined;
   write('status-detail', detail);

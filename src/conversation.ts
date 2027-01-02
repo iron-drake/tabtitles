@@ -32,6 +32,14 @@ export class Conversation {
     return this.#captions.get(`${speaker}/${id}`);
   }
 
+  /** The last finished ones that somebody began to say before this one. */
+  before(speaker: string, id: string, most: number): Caption[] {
+    const all = [...this.#captions.keys()];
+    const at = all.indexOf(`${speaker}/${id}`);
+    const earlier = new Set(at < 0 ? all : all.slice(0, at));
+    return this.#finished.filter((caption) => earlier.has(`${caption.speaker}/${caption.id}`)).slice(-most);
+  }
+
   /** Adds a caption, or a newer version of it. */
   add(caption: Caption): void {
     const key = `${caption.speaker}/${caption.id}`;

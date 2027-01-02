@@ -47,8 +47,8 @@ room keeps its languages. If you want others, create a new one.
 - **Which translator:** Chrome and Edge on computers have one built in, which is free and works on the device. The first
   time, it needs a click or key press for each direction, so the page asks for another one. Other browsers load the
   models that Firefox uses for web pages (50 MB for English to Japanese, 55 MB back) from Hugging Face. On 600 sentences
-  from Japanese and English business dialogues, the one in Chrome was slightly closer to the human translations. On
-  computers with a GPU, you can turn on a [better one](#better-translation) instead of those of Firefox.
+  from Japanese and English business dialogues, the one in Chrome was slightly closer to the human translations. Edge has
+  another one than Chrome. On computers with a GPU, you can turn on a [better one](#better-translation).
 - **Short replies** between English and Japanese have their own translations. Translators learn from web pages, where
   nobody talks like people in a meeting: Firefox's makes 見える (I can see it) of "I see.", nothing at all of "Yep.", and
   "I'm stinging." of かしこまりました。 So `src/translate/phrases.ts` lists about 1,000 such replies, and the translator only
@@ -267,30 +267,39 @@ that tab.
 
 ### Better translation
 
-Firefox's models are small and quick, but they get many sentences wrong, above all into Japanese. On a computer with a GPU,
-in a browser without a translator of its own, the join page has a switch under "Models and GPU". With it,
-[LFM2-350M-ENJP-MT](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT) by Liquid AI translates what you say, a small
-language model that only knows English and Japanese. The switch is off at first, because this one is a larger download, and
-it needs a good GPU.
+The translators of browsers only get one sentence at a time. So they have to guess what it is about: "What's the volume
+like?" is about loudness, unless somebody has just said "We will be selling automotive parts to them." On a computer with a
+GPU, the join page has a switch under "Models and GPU". With it,
+[PLaMo 3 Translate](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) by Preferred Networks translates what you
+say, a small language model that was made for nothing else. It gets the last eight captions of the room as well, with their
+translations, and the names and terms of the room that are in the sentence. The switch is off at first, because this one is
+a large download and needs a good GPU.
 
 | Translator | Good, into Japanese | Wrong | Good, into English | Wrong | Download | Memory |
 |---|---|---|---|---|---|---|
 | Firefox's | 46 % | 26 % | 58 % | 24 % | 100 MB | 0.4 GB |
 | Chrome's | 56 % | 14 % | 72 % | 17 % | built in | |
-| LFM2 | 77 % | 7 % | 66 % | 14 % | 316 MB | 0.4 GB |
+| Edge's | 75 % | 6 % | 56 % | 22 % | built in | |
+| PLaMo | 86 % | 3 % | 92 % | 8 % | 548 MB | 0.7 GB |
 
-These are 50 to 96 sentences from business conversations for each. An AI rated them next to a human translation, without
-knowing which translator they came from.
+These are sentences from business conversations: the same 36 into each language for Edge's and PLaMo (with the four
+sentences before), and 50 to 96 others for the first two. An AI rated them next to a human translation, without knowing
+which translator they came from. How much does it help to know what was said before? In 48 sentences where it made a
+difference, PLaMo got 13 % wrong without it, 4 % with four sentences, and 2 % with eight.
 
-As it is published, LFM2 would take about 450 MB on the GPU. A third of it is a table of words, which is there with 16 bits
-per number, and twice while it runs. The app changes that when it loads the model (`src/translate/lfm2/`): the table is
-there once, with 8 bits. That leaves 256 MB, and 203 of 240 test sentences stay the same word for word. With everything
-else that it needs, it takes about as much memory as the models of Firefox, which are not loaded then. The memory is given
-back when you leave the room.
+PLaMo knows 17 of the 27 languages that a room can have: all but Czech, Danish, Finnish, Greek, Norwegian, Portuguese,
+Romanian, Swedish, Turkish and Ukrainian. It was only tested with English and Japanese here.
 
-If LFM2 does not work on your device, or stops working twice within a minute, the usual translator takes over, and the page
-says why. LFM2 may be used freely, except by companies with a revenue of 10 million dollars a year or more
-([licence](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT/blob/main/LICENSE)).
+Its makers offer it for llama.cpp, in a file with 4 bits for most numbers. ONNX Runtime, which the app already has for the
+speech model, cannot read that. So the app writes the plan of how to compute by itself, and brings the numbers into the
+order that it wants while it reads the file (`src/translate/plamo/`). That takes 555 MB on the GPU, and 93 MB for a table of
+words in the page. On 26 sentences, 23 of its translations were word for word those of llama.cpp. What was said before stays
+in its mind, so it only has to read what is new. The memory is given back when you leave the room.
+
+If PLaMo does not work on your device, or stops working twice within a minute, the usual translator takes over, and the
+page says why. [Its licence](https://plamo.preferredai.jp/info/plamo-community-license-en) allows personal use for free. For
+work, a company has to register, and if it has a revenue of more than one billion yen a year, it needs a licence of its own.
+Whoever turns on the switch has to see to that. The browser loads the model from the page of its makers.
 
 ### Wrong words
 
@@ -444,7 +453,7 @@ has the current state.
 | `src/speech/doubts.ts` | Finds the words that a model was not sure of, and what else they could be |
 | `src/speech/segmenter.ts`, `decode-queue.ts` | When something is transcribed, and what goes first on a slow device |
 | `src/speech/*.worker.ts` | The voice detector and the two speech models |
-| `src/translate/` | The translators: the browser's own, Firefox's and LFM2, with our own translations of short replies |
+| `src/translate/` | The translators: the browser's own, Firefox's and PLaMo, with our own translations of short replies |
 | `src/steady-fetch.ts`, `src/speech/pieces.ts` | Downloads that go on after an interruption, or after a crash |
 | `src/speech/firefox-gpu.ts` | Works around a delay of 100 ms in Firefox up to version 163 |
 | `tools/merge-steps.ts` | Makes the files in `src/speech/cohere`, which say how Cohere's model computes, so that browsers run it faster |
@@ -474,8 +483,8 @@ ONNX Runtime Web (MIT), and [TinyASR](https://huggingface.co/TelegramMessenger/T
 Voices: [ReDimNet2](https://github.com/PalabraAI/redimnet2) by Palabra.ai (MIT), in the
 [version for ONNX Runtime](https://huggingface.co/lzrhahahahaha/ReDimNet2-ONNX) by lzrhahahahaha.
 Translation: the engine and models of [Firefox Translations](https://github.com/mozilla/translations) by Mozilla
-(MPL 2.0), and [LFM2-350M-ENJP-MT](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT) by Liquid AI (LFM Open License 1.0)
-in the [version for ONNX Runtime](https://huggingface.co/onnx-community/LFM2-350M-ENJP-MT-ONNX) by Hugging Face.
+(MPL 2.0), and [PLaMo 3 Translate](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) by Preferred Networks
+([PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-en)). Built with PLaMo.
 QR codes: [uqr](https://github.com/unjs/uqr) by Anthony Fu and Project Nayuki (MIT).
 
 Included in this repository: the engines of TinyASR and Firefox Translations, changed versions of the files that say how
