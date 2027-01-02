@@ -2,7 +2,8 @@
 // it reads a whole text at once, in about the time that it needs to write one word. What it has just written, it knows.
 
 import { DynamicCache, Tensor, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers';
-import type { Opinion, Reader } from './second-look.ts';
+import type { Writer } from './doubts.ts';
+import type { Opinion } from './second-look.ts';
 import { remembering } from './sounds.ts';
 
 type Model = AutomaticSpeechRecognitionPipeline['model'];
@@ -20,7 +21,7 @@ interface Memory {
   opinion: Opinion;
 }
 
-export class CohereReader implements Reader {
+export class CohereReader implements Writer {
   readonly end: number;
   #model: Inside;
   #sound: Tensor;
@@ -65,6 +66,7 @@ export class CohereReader implements Reader {
   static #tokenizer: AutomaticSpeechRecognitionPipeline['tokenizer'];
   static #tokens = remembering((text) => CohereReader.#tokenizer.encode(text, { add_special_tokens: false }));
   tokens = (text: string) => CohereReader.#tokens(text);
+  text = (tokens: readonly number[]) => CohereReader.#tokenizer.decode([...tokens], { skip_special_tokens: true }).trim();
 
   async read(tokens: readonly number[]): Promise<Opinion> {
     // On the CPU, it can go on from a text that begins in the same way. On the GPU, cutting that off would take longer.

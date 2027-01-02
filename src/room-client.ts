@@ -242,6 +242,8 @@ export class RoomClient {
         return () => {
           if (!caption) return;
           this.#confirm(caption);
+          // Our own sentence as it was before we corrected it. The new version is on its way.
+          if (caption.speaker === this.#you && caption.final && this.#unconfirmed.has(caption.id)) return;
           this.#events.caption(caption);
         };
       }

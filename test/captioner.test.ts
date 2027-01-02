@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import type { Captioner as Captioner_ } from '../src/speech/captioner.ts';
+import type { Span } from '../src/speech/changes.ts';
 import { SAMPLE_RATE, type Cut, type Pause, type SegmentEvent } from '../src/speech/segmenter.ts';
 import type { AsrRequest, AsrResponse } from '../src/speech/serve.ts';
 
@@ -14,7 +15,10 @@ registerHooks({
 });
 
 /** What the model was asked to transcribe, how many seconds, and how to answer it. */
-let asked: { seconds: number; answer(text: string): Promise<void> } | undefined;
+let asked: { seconds: number; answer(text: string, doubts?: Span[]): Promise<void> } | undefined;
+/** What the model was asked about a doubt, and what it answers. */
+let reconsidered: { audio: Float32Array; text: string } | undefined;
+let options: AsrResponse;
 let detector: { send(event: SegmentEvent): void; cuts: Cut[] };
 
 /** Also while a test has stopped the clock. */
@@ -36,12 +40,15 @@ class PretendedWorker {
       detector = { cuts, send: (event) => message.postMessage(event) };
     } else if (message.type === 'load') {
       queueMicrotask(() => this.onmessage({ data: { type: 'ready', milliseconds: 100, pace: 1 } }));
+    } else if (message.type === 'reconsider') {
+      reconsidered = message;
+      queueMicrotask(() => this.onmessage({ data: options }));
     } else {
       asked = {
         seconds: message.audio.length / SAMPLE_RATE,
-        answer: async (text) => {
+        answer: async (text, doubts) => {
           asked = undefined;
-          this.onmessage({ data: { type: 'text', text, heard: { language: 'en', clear: true } } });
+          this.onmessage({ data: { type: 'text', text, doubts, heard: { language: 'en', clear: true } } });
           await settle();
         },
       };
@@ -80,13 +87,17 @@ async function listen() {
   const shown = new Map<string, string>();
   const finished = new Set<string>();
   const sounds: number[] = [];
+  const doubts: (readonly Span[])[] = [];
   const captioner = new Captioner({ status() {}, level() {} });
   void captioner.start({
     pair: ['en', 'ja'],
     wish: { model: 'tiny', gpu: false },
     terms: () => '',
     names: () => [],
-    onSound: (_, audio) => sounds.push(audio.length / SAMPLE_RATE),
+    onSound(_, audio, doubtful) {
+      sounds.push(audio.length / SAMPLE_RATE);
+      doubts.push(doubtful);
+    },
     onCaption({ id, text, final }) {
       assert.match(id, /^[\w-]{1,40}$/, 'the server refuses any others');
       assert.ok(!finished.has(id), `"${text}" comes after the end of its caption`);
@@ -100,7 +111,7 @@ async function listen() {
     for (const event of events) detector.send(event);
     await settle();
   };
-  return { captioner, send, sounds, captions: () => [...shown.values()] };
+  return { captioner, send, sounds, doubts, captions: () => [...shown.values()] };
 }
 
 const audio = (seconds: number) => new Float32Array(seconds * SAMPLE_RATE);
@@ -135,6 +146,28 @@ test('somebody who thinks in the middle of a sentence gets one caption', async (
   assert.deepEqual(captions(), ['I went to the station and met a friend.']);
   assert.equal(asked, undefined, 'it is not transcribed again');
   assert.deepEqual([sounds, detector.cuts], [[5], []]);
+});
+
+test('words that may be wrong are known when the caption is finished, and the model can say what else they could be', async () => {
+  const { captioner, send, doubts } = await listen();
+  await send(start(1), end(1, 2));
+  for (let i = 0; i < 400 && !asked; i++) await new Promise((resolve) => realTimeout(resolve, 5));
+  await asked!.answer('Thanks, Kristen.', [{ from: 8, to: 15 }]);
+  assert.deepEqual(doubts, [[{ from: 8, to: 15 }]]);
+
+  const ask = () => captioner.reconsider(audio(2), ['en', 'ja'], { from: 8, to: 15, text: 'Thanks, Kristen.', language: 'en' });
+  options = { type: 'options', options: [{ from: 8, to: 15, text: 'Kirsten' }] };
+  assert.deepEqual(await ask(), [{ from: 8, to: 15, text: 'Kirsten' }]);
+  assert.deepEqual([reconsidered?.audio.length, reconsidered?.text], [2 * SAMPLE_RATE, 'Thanks, Kristen.']);
+
+  const warn = console.warn;
+  console.warn = () => {};
+  options = { type: 'error', message: 'the GPU is gone' };
+  assert.deepEqual(await ask(), [], 'it has none, but the page goes on');
+  assert.deepEqual(await ask(), [], 'there is no model now');
+  await send(start(2), end(2, 3));
+  await answer([3, 'And now a new one.']);
+  console.warn = warn;
 });
 
 test('a finished sentence and the next one become two captions', async () => {

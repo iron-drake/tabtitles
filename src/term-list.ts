@@ -1,5 +1,6 @@
 // The names and terms to expect in a room, as people type them: one per line. Several can edit the same list at once.
 
+import type { Language } from '../shared/languages.ts';
 import { LIMITS, NOBODY, clean } from '../shared/protocol.ts';
 
 /**
@@ -61,6 +62,48 @@ const JAPANESE = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー ]+$/
 /** At least three letters, or two Chinese characters or Korean syllables. */
 const isLongEnough = (name: string) =>
   !/\p{N}/u.test(name) && (name.match(/\p{L}/gu)?.length ?? 0) >= (/[\p{Script=Han}\p{Script=Hangul}]/u.test(name) ? 2 : 3);
+
+/** Words in letters that have capitals, with the digits and signs in them. */
+const WRITTEN = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}][\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}\p{N}'’.&+#-]*/gu;
+const wordsOf = (text: string) =>
+  [...text.matchAll(WRITTEN)].map(({ 0: word, index }) => ({ word: word.replace(/[.'’&-]+$|['’]s\.?$/u, ''), at: index }));
+/** Here, a full stop does not end a sentence. */
+const TITLE = /(?<![\p{L}\p{N}])(?:Mrs?|Ms|Dra?|Sra?|Prof|St)\.\s*$/u;
+/** Here, every noun has a capital. */
+const NOUNS_TOO = 'de';
+/** And here, no word has one. */
+const WITHOUT_CAPITALS: readonly Language[] = ['ar', 'hi', 'ja', 'ko', 'th', 'zh'];
+/** Somebody in Japanese, such as 齋藤さん. */
+const PERSON = /[\p{Script=Han}\p{Script=Katakana}ー]{2,}(?=さん|様|さま|くん|君|ちゃん|氏|先生)/gu;
+
+/**
+ * Names and terms that somebody has put into a text to correct it, so that they are expected from now on. Only those that
+ * their letters give away: "HepsiPay", "SONAE", "Tele2", or a word with a capital in the middle of a sentence. In Japanese,
+ * also people who are called さん.
+ */
+export function namesAdded(before: string, after: string, language: Language): string[] {
+  const old = new Set(wordsOf(before).map(({ word }) => word));
+  const names: string[] = [];
+  let end: number | undefined;
+  for (const { word, at } of wordsOf(after)) {
+    if (old.has(word) || !isName(word, after.slice(0, at), after.slice(at + word.length), language)) continue;
+    if (at === end) names.push(`${names.pop()} ${word}`); // "Herlan Wijanarko" is one name
+    else names.push(word);
+    end = at + word.length + 1;
+  }
+  const people = language === 'ja' ? (after.match(PERSON) ?? []) : [];
+  return tidyTerms([...names, ...people.filter((name) => !before.includes(name))]);
+}
+
+function isName(word: string, before: string, after: string, language: Language): boolean {
+  const letters = word.match(/\p{L}/gu)?.length ?? 0;
+  if (!/\p{Lu}/u.test(word) || letters < (/\p{N}/u.test(word) ? 2 : 3) || /^\p{Lu}['’]\p{Ll}/u.test(word)) return false; // "I'll"
+  if (/\p{Ll}\p{Lu}|\p{N}|^\P{Ll}+$/u.test(word)) return true;
+  if (WITHOUT_CAPITALS.includes(language)) return true;
+  const isFirst = /(?:^|[.?!…:¿¡])[\s"“”„‘’«»()]*$/.test(before) && !TITLE.test(before);
+  const isTitle = /^\.\s/.test(after) && TITLE.test(`${word}.`);
+  return language !== NOUNS_TOO && !isFirst && !isTitle;
+}
 
 /** Puts two changes of the same list together. What either of them has deleted is gone. New terms of the others come last. */
 export function merge(before: readonly string[], mine: readonly string[], theirs: readonly string[]): string[] {

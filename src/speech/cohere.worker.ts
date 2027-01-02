@@ -11,6 +11,7 @@ import gpuWasm from 'onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm?url';
 import type { Language, Pair } from '../../shared/languages.ts';
 import { canTellApart, languageOf } from '../languages.ts';
 import { asScript, steadyFetch } from '../steady-fetch.ts';
+import type { Change } from './changes.ts';
 import { cleanText, wordCount } from './clean-text.ts';
 import { CohereReader } from './cohere-reader.ts';
 import largeDecoderGpu from './cohere/large-decoder-gpu.onnx?url';
@@ -18,13 +19,14 @@ import largeEncoderGpu from './cohere/large-encoder-gpu.onnx?url';
 import smallDecoderCpu from './cohere/small-decoder-cpu.onnx?url';
 import smallDecoderGpu from './cohere/small-decoder-gpu.onnx?url';
 import smallEncoder from './cohere/small-encoder.onnx?url';
+import { findDoubts, otherWords } from './doubts.ts';
 import { keepFirefoxLooking } from './firefox-gpu.ts';
 import { Guard } from './guard.ts';
 import { LargeFiles, type LargeFile } from './pieces.ts';
 import type { Plan } from './plans.ts';
 import { lookAgain } from './second-look.ts';
 import { SAMPLE_RATE } from './segmenter.ts';
-import { expectedIn, fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Transcript } from './serve.ts';
+import { expectedIn, fromHuggingFace, loadOurs, reply, serve, working, type Circumstances, type Doubt, type Transcript } from './serve.ts';
 import { fromKatakana } from './sounds.ts';
 import { formsOf, parseTerms, rewrite } from './tinyasr/terms.ts';
 
@@ -157,7 +159,19 @@ async function transcribe(audio: Float32Array, pair: Pair, { before, draft, ...e
     const better = await lookAgain(text, list, heard.language, reader, guesses);
     const spelled = heard.language === 'ja' ? fromKatakana(better, list.map(({ written }) => written)) : better;
     // The model is good with capitals, so if it writes "will" and not "Will", that is what it means.
-    return { text: rewrite(spelled, list, heard.language, list.flatMap(formsOf)).map(({ text }) => text).join(''), heard };
+    const parts = rewrite(spelled, list, heard.language, list.flatMap(formsOf));
+    const doubts = draft ? undefined : await findDoubts(parts, heard.language, reader);
+    return { text: parts.map(({ text }) => text).join(''), heard, doubts };
+  } finally {
+    reader.dispose();
+  }
+}
+
+async function reconsider(audio: Float32Array, pair: Pair, { text, language, from, to }: Doubt): Promise<Change[]> {
+  // One token is enough to get ready for reading. What it would write is known.
+  const { reader } = await writeAs('clean', await hear(audio), pair, language, 1);
+  try {
+    return await otherWords(text, { from, to }, language, reader);
   } finally {
     reader.dispose();
   }
@@ -179,11 +193,15 @@ interface Sound {
   seconds: number;
 }
 
-/** Writes down what it hears. */
-async function write(audio: Float32Array, pair: Pair, { before, draft }: Pick<Circumstances, 'before' | 'draft'>): Promise<Written> {
+async function hear(audio: Float32Array): Promise<Sound> {
   const { input_features } = await recognize.processor(audio);
   const encoder_outputs = await CohereReader.listen(recognize.model, input_features);
-  const sound = { input_features, encoder_outputs, seconds: audio.length / SAMPLE_RATE };
+  return { input_features, encoder_outputs, seconds: audio.length / SAMPLE_RATE };
+}
+
+/** Writes down what it hears. */
+async function write(audio: Float32Array, pair: Pair, { before, draft }: Pick<Circumstances, 'before' | 'draft'>): Promise<Written> {
+  const sound = await hear(audio);
   const clean = await writeAs('clean', sound, pair, before);
   if (draft || !clean.isEmpty) return clean;
   // It is right to leave out "Um.", but "I guess." can be a whole answer.
@@ -194,8 +212,8 @@ async function write(audio: Float32Array, pair: Pair, { before, draft }: Pick<Ci
   return used;
 }
 
-/** "clean" leaves out "uh", words said twice and broken-off ones. */
-async function writeAs(mode: 'clean' | 'verbatim', { seconds, ...sound }: Sound, pair: Pair, before?: Language): Promise<Written> {
+/** "clean" leaves out "uh", words said twice and broken-off ones. `most`: so many tokens, if not the whole text. */
+async function writeAs(mode: 'clean' | 'verbatim', { seconds, ...sound }: Sound, pair: Pair, before?: Language, most?: number): Promise<Written> {
   const { model, tokenizer, processor } = recognize;
   const endOfText = model.generation_config!.eos_token_id as number;
   // The model can name the language before it writes the text. In 116 sentences in 9 languages with the same letters, it
@@ -214,7 +232,7 @@ async function writeAs(mode: 'clean' | 'verbatim', { seconds, ...sound }: Sound,
   const { sequences, past_key_values } = (await model.generate({
     ...sound,
     decoder_input_ids: new Tensor('int64', prompt.map(BigInt), [1, prompt.length]),
-    max_new_tokens: Math.ceil(seconds * tokensPerSecond) + 13,
+    max_new_tokens: most ?? Math.ceil(seconds * tokensPerSecond) + 13,
     logits_processor: processors,
     return_dict_in_generate: true,
   })) as { sequences: Tensor; past_key_values: DynamicCache };
@@ -236,4 +254,4 @@ async function test(clip: Float32Array): Promise<number> {
   return pace;
 }
 
-serve({ load, transcribe, test });
+serve({ load, transcribe, reconsider, test });

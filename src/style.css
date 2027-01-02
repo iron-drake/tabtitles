@@ -310,26 +310,61 @@ summary {
   border-style: dotted;
 }
 
-#invite {
+[popover] {
   margin: auto;
   padding: 1.25rem;
   border: 1px solid var(--edge);
   border-radius: 0.5rem;
   background: var(--panel);
   color: inherit;
-  text-align: center;
 }
-#invite::backdrop {
+[popover]::backdrop {
   background: rgb(0 0 0 / 0.6);
+}
+[popover] :is(h2, p) {
+  margin: 0 0 1rem;
+  font-size: 1.125rem;
+}
+[popover] p {
+  color: var(--muted);
+  font-size: 1rem;
+}
+#invite {
+  text-align: center;
 }
 #invite :is(h2, p) {
   max-width: 20rem;
-  margin: 0 auto 1rem;
-  font-size: 1.125rem;
+  margin-inline: auto;
 }
-#invite p {
-  color: var(--muted);
-  font-size: 1rem;
+#correction {
+  margin-top: 10dvh; /* above the keyboard of a phone */
+  width: min(32rem, 100% - 2rem);
+}
+#correction:focus {
+  outline: none;
+}
+#correction :is(.about, .others):empty {
+  display: none;
+}
+#correction .about {
+  margin-bottom: 0.5rem;
+}
+#correction textarea {
+  display: block;
+  width: 100%;
+  background: var(--black);
+  font-size: 1.25rem;
+  resize: vertical;
+}
+.others {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+.others button {
+  border-color: var(--accent);
+  font-size: 1.25rem;
 }
 #qr svg {
   display: block;
@@ -433,14 +468,27 @@ summary {
 .untranslated :is(.text, small) {
   color: var(--muted);
 }
-/* Plays what the speech model was given. */
-.play {
+/* Plays what the speech model was given, or corrects what it has made of it. */
+.text button {
   min-height: 0;
   margin-inline-start: 0.5rem;
   padding: 0.3125rem 0.625rem;
   color: var(--muted);
   font-size: 0.8125rem;
   line-height: 1;
+}
+.correct svg {
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.5;
+  vertical-align: -0.125em;
+}
+.doubt {
+  cursor: pointer;
+  text-decoration: underline dotted 0.1em color-mix(in srgb, currentcolor 62%, transparent);
+  text-underline-offset: 0.2em;
 }
 .unsure {
   color: color-mix(in srgb, currentcolor 62%, var(--black));

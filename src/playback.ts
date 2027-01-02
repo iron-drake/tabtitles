@@ -14,6 +14,10 @@ export function asFile(samples: Float32Array): Blob {
   return new Blob([header, data], { type: 'audio/wav' });
 }
 
+/** Back from such a file to what the speech model gets. */
+export const samplesOf = async (file: Blob): Promise<Float32Array> =>
+  Float32Array.from(new Int16Array(await file.slice(44).arrayBuffer()), (sample) => sample / 32767);
+
 /** Plays one sound at a time. */
 export class Player {
   #playing: { file: Blob; end: () => void } | undefined;

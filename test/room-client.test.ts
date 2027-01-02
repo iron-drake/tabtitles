@@ -125,6 +125,37 @@ test('a translation that was made during an outage still arrives', { timeout: 20
   ann.client.leave();
 });
 
+const texts = (captions: Caption[]) => captions.map(({ id, text }) => `${id}: ${text}`);
+
+test('a caption that its speaker has corrected or deleted does not come back', { timeout: 20_000 }, async () => {
+  const code = newCode();
+  const [ann, ben] = [new Speaker(code), new Speaker(code, 'Ben')];
+  await Promise.all([ann.online(), ben.online()]);
+  ann.say('u1', 'Thanks, Kristen.');
+  ann.say('u1', 'Thanks, Kirsten.'); // before the server has answered
+  ann.say('u2', 'Yeah.');
+  ann.say('u2', '');
+  await until(() => ben.received.length === 4 && ann.received.length >= 2);
+  assert.deepEqual(texts(ben.received), ['u1: Thanks, Kristen.', 'u1: Thanks, Kirsten.', 'u2: Yeah.', 'u2: ']);
+  assert.deepEqual(texts(ann.received), ['u1: Thanks, Kirsten.', 'u2: ']);
+  for (const { client } of [ann, ben]) client.leave();
+});
+
+test('a caption can be corrected during an outage', { timeout: 20_000 }, async () => {
+  const code = newCode();
+  const ann = new Speaker(code);
+  await ann.online();
+  ann.say('u1', 'Thanks, Kristen.');
+  await until(() => ann.received.length === 1);
+  dropConnections();
+  await until(() => relay.clients.size === 0);
+  ann.say('u1', 'Thanks, Kirsten.');
+  await until(() => ann.received.length === 2);
+  assert.deepEqual(ann.earlier, [], 'on coming back, the page does not see the old version');
+  assert.deepEqual(texts(ann.received), ['u1: Thanks, Kristen.', 'u1: Thanks, Kirsten.']);
+  ann.client.leave();
+});
+
 test('what is said while joining again comes after what was said during the outage', { timeout: 20_000 }, async () => {
   const ann = new Speaker(newCode());
   await ann.online();
